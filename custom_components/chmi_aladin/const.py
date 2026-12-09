@@ -53,6 +53,7 @@ DEFAULT_TEMP_COEFF: Final = -0.37  # %/°C (typický krystalický křemík)
 # Samoučení (entry.options)
 CONF_ACTUAL_SENSOR: Final = "actual_sensor"  # skutečná výroba (W nebo kWh)
 CONF_SOC_SENSOR: Final = "soc_sensor"  # stav baterie (%), volitelné
+CONF_RADIATION_SENSOR: Final = "radiation_sensor"  # záření z meteostanice (W/m²), volitelné
 CONF_SOC_FULL: Final = "soc_full"  # % – nad touto hodnotou se hodina neučí
 CONF_CORRECTION: Final = "correction"  # použít naučenou korekci v předpovědi
 DEFAULT_SOC_FULL: Final = 95.0

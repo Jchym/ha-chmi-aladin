@@ -16,13 +16,14 @@ from homeassistant.util import dt as dt_util
 from .api import AladinClient, AladinError
 from .const import (
     CONF_ACTUAL_SENSOR,
+    CONF_RADIATION_SENSOR,
     CONF_SOC_FULL,
     CONF_SOC_SENSOR,
     DEFAULT_SOC_FULL,
     DOMAIN,
     LEARN_DAYS,
 )
-from .learning import Sample, ShadingModel, accuracy, fit
+from .learning import MODEL_VERSION, Sample, ShadingModel, accuracy, fit
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -46,6 +47,7 @@ class AladinLearner:
         self.client = client
         self.actual_sensor: str = options[CONF_ACTUAL_SENSOR]
         self.soc_sensor: str | None = options.get(CONF_SOC_SENSOR) or None
+        self.radiation_sensor: str | None = options.get(CONF_RADIATION_SENSOR) or None
         self.soc_full: float = float(options.get(CONF_SOC_FULL, DEFAULT_SOC_FULL))
         system = client.system
         self.clip_wh: float | None = (
@@ -71,7 +73,8 @@ class AladinLearner:
             for p in (system.planes if system else ())
         )
         raw = json.dumps(
-            [self.actual_sensor, self.soc_sensor, self.client.model,
+            [MODEL_VERSION, self.actual_sensor, self.soc_sensor, self.radiation_sensor,
+             self.client.model,
              round(self.client.latitude, 4), round(self.client.longitude, 4), planes]
         )
         return hashlib.sha1(raw.encode()).hexdigest()[:16]
@@ -149,6 +152,11 @@ class AladinLearner:
             return
         first = datetime.fromtimestamp(min(actual), tz=dt_util.UTC)
         soc = await self._async_soc_by_hour(first, end) if self.soc_sensor else {}
+        ghi_meas = (
+            await self._async_mean_by_hour(self.radiation_sensor, first, end)
+            if self.radiation_sensor
+            else {}
+        )
 
         history = await self.client.async_get_history(
             dt_util.as_local(first).date() - timedelta(days=1),
@@ -168,6 +176,8 @@ class AladinLearner:
                 sun_az=point.sun_az,
                 sun_el=point.sun_el,
                 soc_max=soc.get(key),
+                ghi_fc=point.get("shortwave_radiation"),
+                ghi_meas=ghi_meas.get(key),
             )
             added += 1
         _LOGGER.debug("Učení FVE: přidáno %d hodin od %s", added, first)
@@ -211,6 +221,16 @@ class AladinLearner:
             }
         # výkon (W/kW): hodinový průměr ve W = Wh za hodinu
         rows = await self._async_stats(self.actual_sensor, start, end, {"mean"})
+        return {
+            self._ts(r["start"]): max(float(r["mean"]), 0.0)
+            for r in rows
+            if r.get("mean") is not None
+        }
+
+    async def _async_mean_by_hour(
+        self, statistic_id: str, start: datetime, end: datetime
+    ) -> dict[int, float]:
+        rows = await self._async_stats(statistic_id, start, end, {"mean"})
         return {
             self._ts(r["start"]): max(float(r["mean"]), 0.0)
             for r in rows

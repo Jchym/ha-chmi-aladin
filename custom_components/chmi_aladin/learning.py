@@ -38,6 +38,18 @@ MIN_BIN_SAMPLES = 3
 K_LIMITS = (0.2, 1.5)
 S_LIMITS = (0.0, 1.2)
 
+# Verze výpočtu surové předpovědi – při změně se uložené vzorky zahodí a učí se znovu.
+MODEL_VERSION = 2  # 2 = ztráty odrazem na skle (IAM)
+
+# Meteostanice: filtr hodin/dní, kdy předpověď počasí nesouhlasila se skutečností
+STATION_DAY_TOLERANCE = 0.2  # ±20 % denního součtu (po odečtení systematické odchylky čidla)
+STATION_HOUR_RANGE = (0.6, 1.6)  # hrubý hodinový nesoulad
+STATION_MIN_GHI = 50.0  # W/m² – slabší hodiny se hodinově nefiltrují
+
+# Ztráty odrazem na skle (model Martin & Ruiz 2001)
+IAM_AR = 0.16  # typické sklo bez antireflexní vrstvy
+IAM_DIFFUSE = 0.95  # průměrná propustnost pro rozptýlené a odražené světlo
+
 
 # ---- poloha slunce --------------------------------------------------------
 
@@ -81,6 +93,25 @@ def hour_sun(period_start: datetime, lat: float, lon: float) -> tuple[float, flo
     return sun_position(period_start + timedelta(minutes=30), lat, lon)
 
 
+def incidence_cos(tilt: float, plane_azimuth: float, sun_az: float, sun_el: float) -> float:
+    """Kosinus úhlu dopadu slunce na panel (0 = slunce z boku nebo za panelem)."""
+    if sun_el <= 0:
+        return 0.0
+    el = math.radians(sun_el)
+    t = math.radians(tilt)
+    value = math.cos(el) * math.sin(t) * math.cos(
+        math.radians(sun_az - plane_azimuth)
+    ) + math.sin(el) * math.cos(t)
+    return max(0.0, min(1.0, value))
+
+
+def iam_beam(cos_aoi: float) -> float:
+    """Podíl přímého slunce, který projde sklem (1 = kolmý dopad)."""
+    if cos_aoi <= 0:
+        return 0.0
+    return (1 - math.exp(-cos_aoi / IAM_AR)) / (1 - math.exp(-1 / IAM_AR))
+
+
 def beam_fraction(
     tilt: float,
     plane_azimuth: float,
@@ -92,13 +123,19 @@ def beam_fraction(
     """Podíl přímého slunce na ozáření panelu (0–1)."""
     if not gti or gti <= 0 or not dni or dni <= 0 or sun_el <= 0:
         return 0.0
-    el = math.radians(sun_el)
-    t = math.radians(tilt)
-    cos_aoi = math.cos(el) * math.sin(t) * math.cos(
-        math.radians(sun_az - plane_azimuth)
-    ) + math.sin(el) * math.cos(t)
-    beam = dni * max(cos_aoi, 0.0)
+    beam = dni * incidence_cos(tilt, plane_azimuth, sun_az, sun_el)
     return max(0.0, min(1.0, beam / gti))
+
+
+def optical(f_beam: float, cos_aoi: float) -> tuple[float, float]:
+    """Optické ztráty odrazem.
+
+    Vrací (činitel pro celé ozáření panelu, podíl přímého slunce po průchodu sklem).
+    """
+    beam = f_beam * iam_beam(cos_aoi)
+    diffuse = (1.0 - f_beam) * IAM_DIFFUSE
+    total = beam + diffuse
+    return total, (beam / total if total > 0 else 0.0)
 
 
 # ---- model ----------------------------------------------------------------
@@ -119,6 +156,7 @@ class ShadingModel:
     counts: dict[tuple[int, int], int] = field(default_factory=dict)
     samples: int = 0
     clear_samples: int = 0
+    station: dict[str, Any] | None = None  # souhrn filtru meteostanice
 
     def factor(self, sun_az: float, sun_el: float, f_beam: float) -> float:
         s = self.shade.get(bin_of(sun_az, sun_el), 1.0)
@@ -129,6 +167,7 @@ class ShadingModel:
             "k": self.k,
             "samples": self.samples,
             "clear_samples": self.clear_samples,
+            "station": self.station,
             "bins": [[az, el, s, self.counts.get((az, el), 0)] for (az, el), s in self.shade.items()],
         }
 
@@ -138,6 +177,7 @@ class ShadingModel:
             k=float(data.get("k", 1.0)),
             samples=int(data.get("samples", 0)),
             clear_samples=int(data.get("clear_samples", 0)),
+            station=data.get("station"),
         )
         for az, el, s, n in data.get("bins", []):
             model.shade[(int(az), int(el))] = float(s)
@@ -156,8 +196,13 @@ class Sample:
     sun_az: float
     sun_el: float
     soc_max: float | None = None
+    ghi_fc: float | None = None  # předpověď globálního záření (W/m²) z modelu
+    ghi_meas: float | None = None  # změřené záření z meteostanice (W/m²)
 
     def to_list(self) -> list[Any]:
+        def r(value: float | None, nd: int = 1) -> float | None:
+            return None if value is None else round(value, nd)
+
         return [
             self.start,
             round(self.actual_wh, 1),
@@ -165,7 +210,9 @@ class Sample:
             round(self.f_beam, 3),
             round(self.sun_az, 1),
             round(self.sun_el, 1),
-            None if self.soc_max is None else round(self.soc_max, 1),
+            r(self.soc_max),
+            r(self.ghi_fc),
+            r(self.ghi_meas),
         ]
 
     @classmethod
@@ -183,10 +230,63 @@ def _quantile(values: list[float], q: float) -> float:
     return ordered[lo] + (ordered[hi] - ordered[lo]) * (pos - lo)
 
 
-def usable(sample: Sample, soc_full: float | None, clip_wh: float | None) -> bool:
+def station_mismatch(samples: list[Sample]) -> tuple[set[int], dict[str, Any] | None]:
+    """Hodiny, kdy předpověď počasí nesouhlasila s meteostanicí.
+
+    Porovnává se hlavně denní součet záření (odolné vůči krátkému zastínění
+    čidla), hodinově se vyřadí jen hrubé nesoulady. Systematická odchylka
+    čidla (medián denních poměrů) se nejdřív odečte.
+    Vrací (množinu začátků vyřazených hodin, souhrn pro diagnostiku).
+    """
+    measured = [s for s in samples if s.ghi_meas is not None and s.ghi_fc is not None]
+    if len(measured) < 48:
+        return set(), None
+    days: dict[int, list[Sample]] = defaultdict(list)
+    for s in measured:
+        days[s.start // 86400].append(s)
+    ratios: dict[int, float] = {}
+    for day, group in days.items():
+        fc = sum(s.ghi_fc for s in group)
+        if fc >= 300:  # Wh/m² – jinak den nemá vypovídací hodnotu
+            ratios[day] = sum(s.ghi_meas for s in group) / fc
+    if len(ratios) < 3:
+        return set(), None
+    # Odchylka čidla: medián dní, které se předpovědi blíží (iterativně, aby
+    # zatažené dny s chybnou předpovědí odhad nestáhly dolů).
+    bias = _quantile(list(ratios.values()), 0.5) or 1.0
+    for _ in range(5):
+        near = [r for r in ratios.values() if abs(r / bias - 1) <= STATION_DAY_TOLERANCE]
+        if len(near) < 3:
+            break
+        bias = _quantile(near, 0.5) or bias
+    bad_days = {d for d, r in ratios.items() if abs(r / bias - 1) > STATION_DAY_TOLERANCE}
+    excluded: set[int] = set()
+    for s in measured:
+        if s.start // 86400 in bad_days:
+            excluded.add(s.start)
+        elif s.ghi_fc >= STATION_MIN_GHI:
+            ratio = s.ghi_meas / s.ghi_fc / bias
+            if not STATION_HOUR_RANGE[0] <= ratio <= STATION_HOUR_RANGE[1]:
+                excluded.add(s.start)
+    return excluded, {
+        "odchylka_cidla": round(bias, 3),
+        "dnu_porovnano": len(ratios),
+        "dnu_vyrazeno": len(bad_days),
+        "hodin_vyrazeno": len(excluded),
+    }
+
+
+def usable(
+    sample: Sample,
+    soc_full: float | None,
+    clip_wh: float | None,
+    excluded: set[int] | None = None,
+) -> bool:
     """Lze hodinu použít k učení?"""
     if sample.sun_el < MIN_ELEVATION or sample.raw_wh < MIN_RAW_WH:
         return False
+    if excluded and sample.start in excluded:
+        return False  # předpověď počasí nesouhlasila s meteostanicí
     if soc_full is not None and sample.soc_max is not None and sample.soc_max >= soc_full:
         return False  # plná baterie -> výkon mohl být omezen
     if clip_wh and sample.raw_wh >= 0.95 * clip_wh:
@@ -200,8 +300,9 @@ def fit(
     clip_wh: float | None = None,
 ) -> ShadingModel:
     """Naučí kalibraci `k` a mapu stínění ze vzorků."""
-    good = [s for s in samples if usable(s, soc_full, clip_wh)]
-    model = ShadingModel(samples=len(good))
+    excluded, station = station_mismatch(samples)
+    good = [s for s in samples if usable(s, soc_full, clip_wh, excluded)]
+    model = ShadingModel(samples=len(good), station=station)
     if len(good) < 10:
         return model
 

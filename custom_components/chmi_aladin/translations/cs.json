@@ -78,19 +78,22 @@
           "inverter_kw": "Maximální výkon střídače – společný pro všechny plochy (0 = neomezovat)",
           "actual_sensor": "Senzor skutečné výroby FVE (W nebo kWh)",
           "soc_sensor": "Senzor stavu baterie – SOC (volitelné)",
+          "radiation_sensor": "Senzor slunečního záření z meteostanice – W/m² (volitelné)",
           "soc_full": "Hranice plné baterie",
           "correction": "Používat naučenou korekci v předpovědi"
         },
         "data_description": {
           "actual_sensor": "Zapne samoučení: integrace porovnává předpověď se skutečnou výrobou a učí se kalibraci a stínění (stromy, komíny). Data bere z dlouhodobých statistik HA, takže se naučí i z historie.",
           "soc_sensor": "U systémů s baterií: hodiny s plnou baterií se do učení nepočítají, protože střídač v nich mohl omezit výkon panelů.",
+          "radiation_sensor": "Zpřesní učení: hodiny a dny, kdy předpověď počasí nesouhlasila se změřeným zářením (nečekaná oblačnost), se do učení nepočítají. Systematickou odchylku čidla integrace vyrovná sama.",
           "soc_full": "Hodina, ve které SOC dosáhlo této hodnoty, se při učení přeskočí.",
           "correction": "Vypnuté = integrace se jen učí a ukazuje přesnost, předpověď se nemění."
         }
       }
     },
     "error": {
-      "invalid_actual_unit": "Senzor musí mít jednotku W, kW, Wh nebo kWh."
+      "invalid_actual_unit": "Senzor musí mít jednotku W, kW, Wh nebo kWh.",
+      "invalid_radiation_unit": "Senzor záření musí mít jednotku W/m²."
     }
   },
   "selector": {

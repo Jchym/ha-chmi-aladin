@@ -26,6 +26,7 @@ from .const import (
     CONF_ADD_PLANE,
     CONF_AZIMUTH,
     CONF_CORRECTION,
+    CONF_RADIATION_SENSOR,
     CONF_SOC_FULL,
     CONF_SOC_SENSOR,
     DEFAULT_SOC_FULL,
@@ -232,6 +233,7 @@ class PlaneSubentryFlow(ConfigSubentryFlow):
         )
 
 
+VALID_RADIATION_UNITS = {"W/m²", "W/m2"}
 VALID_ACTUAL_UNITS = {"W", "kW", "MW", "Wh", "kWh", "MWh"}
 
 
@@ -250,12 +252,18 @@ class AladinOptionsFlow(OptionsFlow):
                 unit = state.attributes.get("unit_of_measurement") if state else None
                 if unit not in VALID_ACTUAL_UNITS:
                     errors[CONF_ACTUAL_SENSOR] = "invalid_actual_unit"
+            radiation = user_input.get(CONF_RADIATION_SENSOR)
+            if radiation:
+                state = self.hass.states.get(radiation)
+                unit = state.attributes.get("unit_of_measurement") if state else None
+                if unit not in VALID_RADIATION_UNITS:
+                    errors[CONF_RADIATION_SENSOR] = "invalid_radiation_unit"
             if not errors:
                 # Nevyplněné volitelné senzory se z voleb odeberou.
                 base = {
                     k: v
                     for k, v in opts.items()
-                    if k not in (CONF_ACTUAL_SENSOR, CONF_SOC_SENSOR)
+                    if k not in (CONF_ACTUAL_SENSOR, CONF_SOC_SENSOR, CONF_RADIATION_SENSOR)
                 }
                 return self.async_create_entry(data={**base, **user_input})
             opts.update(user_input)
@@ -279,6 +287,9 @@ class AladinOptionsFlow(OptionsFlow):
                 ),
                 vol.Optional(
                     CONF_SOC_SENSOR, description=_suggested(CONF_SOC_SENSOR)
+                ): selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")),
+                vol.Optional(
+                    CONF_RADIATION_SENSOR, description=_suggested(CONF_RADIATION_SENSOR)
                 ): selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")),
                 vol.Required(
                     CONF_SOC_FULL, default=opts.get(CONF_SOC_FULL, DEFAULT_SOC_FULL)

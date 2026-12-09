@@ -250,6 +250,7 @@ def _calibration_attrs(c: AladinCoordinator, _pid: str | None) -> dict[str, Any]
         "jasnych_hodin": model.clear_samples if model else 0,
         "posledni_uceni": learner.last_learned.isoformat() if learner.last_learned else None,
         "chyba": learner.last_error,
+        "meteostanice": model.station if model else None,
         "stineni_pocet_policek": sum(1 for s in shade if s["propustnost"] < 0.8),
         "mapa_stineni": shade,
     }

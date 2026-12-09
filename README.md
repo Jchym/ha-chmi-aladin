@@ -68,6 +68,7 @@ Zapnete ho v **Konfigurovat** výběrem senzoru skutečné výroby. Může to b�
 |---|---|
 | Senzor skutečné výroby | zapne učení (celá FVE dohromady) |
 | Senzor stavu baterie (SOC) | volitelné; hodiny s plnou baterií se neučí, střídač v nich mohl omezit výkon |
+| Senzor slunečního záření (W/m²) | volitelné; meteostanice zpřesní učení, viz níže |
 | Hranice plné baterie | výchozí 95 % |
 | Používat naučenou korekci | vypnuté = jen se učí a měří přesnost, předpověď se nemění |
 
@@ -79,6 +80,12 @@ Zapnete ho v **Konfigurovat** výběrem senzoru skutečné výroby. Může to b�
 - **Kalibrace** zachytí celkový rozdíl mezi modelem a skutečností (ztráty, stáří panelů…).
 - Statistika je robustní: hodiny s plnou baterií, nízkým sluncem nebo zataženo se neučí. Odlehlé hodnoty (sníh, výpadek) výsledek nezkreslí.
 - Učí se při startu a pak každou noc v 1:20.
+
+**Meteostanice:** největší šum v učení je chyba předpovědi počasí. Když ALADIN slíbí jasno a přijde mrak, nedá se poznat, jestli výrobu snížil mrak, nebo stín. S naměřeným zářením integrace porovná předpověď se skutečností a vyřadí:
+- dny, kdy se denní součet záření liší o víc než 20 %,
+- jednotlivé hodiny s hrubým nesouladem (pod 60 % nebo nad 160 %).
+
+Systematickou odchylku čidla (měří trvale víc nebo míň) integrace zjistí sama a vyrovná ji. Výsledek je v atributu `meteostanice` senzoru FVE kalibrace. Čidlo by nemělo být samo ve stínu. Pokud je, ranní nebo večerní hodiny se vyřadí a stín v té oblasti se naučí pomaleji.
 
 **Senzory:**
 - **FVE přesnost předpovědi (30 dní):** poměr skutečnosti k předpovědi (100 % = přesně). V atributech je srovnání bez korekce a s korekcí za 7 a 30 dní.
@@ -99,11 +106,13 @@ P = kWp · GTI · (1 + γ · (T_článku − 25)) · (1 − ztráty)
 T_článku = T_vzduchu + GTI / 800 · (NOCT − 20),  NOCT = 45 °C
 ```
 
+Výkon se navíc sníží o **ztráty odrazem na skle** (model Martin & Ruiz). Při kolmém dopadu jsou nulové, při slunci 70° z boku projde asi 88 % přímého slunce a při 80° asi 66 %. Rozptýlené světlo ztratí asi 5 %. Projeví se to hlavně ráno a večer.
+
 Výkony ploch se sečtou a součet se omezí výkonem střídače. Při ořezu se výkon každé plochy sníží poměrně, takže senzory ploch dají v součtu vždy celkovou hodnotu. Hodinový průměr výkonu ve W odpovídá výrobě ve Wh za danou hodinu.
 
 Open-Meteo vrací ozáření jen pro jednu orientaci na dotaz. Každá plocha tedy znamená jeden malý dotaz navíc (při 30min intervalu a 3 plochách zhruba 190 dotazů za den).
 
-Jde o jednoduchý model. Nezohledňuje stínění, sníh na panelech ani degradaci. Ztráty doporučuji po pár týdnech zkalibrovat podle skutečné výroby.
+Jde o jednoduchý model. Stínění se naučí samoučení (viz výše). Nezohledňuje sníh na panelech ani degradaci. Ztráty doporučuji po pár týdnech zkalibrovat podle skutečné výroby.
 
 ## Poznámky
 

@@ -13,7 +13,7 @@ from typing import Any
 import aiohttp
 
 from .const import API_URL, FORECAST_DAYS, HISTORY_API_URL, NOCT, ONE_HOUR
-from .learning import ShadingModel, beam_fraction, hour_sun
+from .learning import ShadingModel, beam_fraction, hour_sun, incidence_cos, optical
 
 HOURLY_VARS = [
     "temperature_2m",
@@ -89,11 +89,16 @@ class PlaneConfig:
         value = (self.azimuth - 180.0) % 360.0
         return value - 360.0 if value > 180.0 else value
 
-    def power(self, gti: float | None, temperature: float | None) -> float:
-        """Odhad průměrného výkonu [W] (bez ořezu střídačem) při ozáření `gti` [W/m²]."""
+    def power(
+        self, gti: float | None, temperature: float | None, optical: float = 1.0
+    ) -> float:
+        """Odhad průměrného výkonu [W] (bez ořezu střídačem) při ozáření `gti` [W/m²].
+
+        `optical` je podíl ozáření, který projde sklem (ztráty odrazem).
+        """
         if not gti or gti <= 0:
             return 0.0
-        power = self.kwp * gti  # kWp * (GTI / 1000 W/m²) * 1000 W/kW
+        power = self.kwp * gti * optical  # kWp * (GTI / 1000 W/m²) * 1000 W/kW
         if temperature is not None:
             t_cell = temperature + gti / 800.0 * (NOCT - 20.0)
             power *= 1.0 + self.temp_coeff / 100.0 * (t_cell - 25.0)
@@ -270,10 +275,12 @@ def _compute_pv(
     for plane in system.planes:
         gti = plane_gti.get(plane.plane_id, {}).get(unix_time)
         point.gti[plane.plane_id] = gti
-        power = plane.power(gti, temperature)
         f_beam = beam_fraction(
             plane.tilt, plane.azimuth, point.sun_az, point.sun_el, dni, gti
         )
+        cos_aoi = incidence_cos(plane.tilt, plane.azimuth, point.sun_az, point.sun_el)
+        optical_factor, f_beam = optical(f_beam, cos_aoi)
+        power = plane.power(gti, temperature, optical_factor)
         raw[plane.plane_id] = power
         beam_weighted += power * f_beam
         corrected[plane.plane_id] = (

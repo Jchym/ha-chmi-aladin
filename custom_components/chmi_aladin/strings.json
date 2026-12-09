@@ -78,19 +78,22 @@
           "inverter_kw": "Inverter max power – shared by all planes (0 = no limit)",
           "actual_sensor": "Actual PV production sensor (W or kWh)",
           "soc_sensor": "Battery state of charge sensor (optional)",
+          "radiation_sensor": "Weather station solar radiation sensor – W/m² (optional)",
           "soc_full": "Battery full threshold",
           "correction": "Apply learned correction to the forecast"
         },
         "data_description": {
           "actual_sensor": "Enables self-learning: the integration compares the forecast with actual production and learns calibration and shading (trees, chimneys). It uses Home Assistant long-term statistics, so it also learns from history.",
           "soc_sensor": "For systems with a battery: hours with a full battery are skipped, as the inverter may have curtailed the panels.",
+          "radiation_sensor": "Improves learning: hours and days when the weather forecast disagreed with measured radiation (unexpected clouds) are skipped. A systematic sensor bias is compensated automatically.",
           "soc_full": "Hours in which the SOC reached this value are skipped when learning.",
           "correction": "Off = only learn and report accuracy, the forecast is not changed."
         }
       }
     },
     "error": {
-      "invalid_actual_unit": "The sensor must use W, kW, Wh or kWh."
+      "invalid_actual_unit": "The sensor must use W, kW, Wh or kWh.",
+      "invalid_radiation_unit": "The radiation sensor must use the unit W/m²."
     }
   },
   "selector": {
