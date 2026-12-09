@@ -1,5 +1,5 @@
-# Volitelný graf: hodinová předpověď výroby (12 h zpět + 24 h dopředu)
-# a skutečný výkon.
+# Volitelný graf: hodinová předpověď výroby (12 h zpět + 24 h dopředu, oddálením
+# i minulé dny a pozítří) a skutečný výkon.
 # Vyžaduje kartu Plotly Graph Card z HACS: HACS → hledat „Plotly Graph Card“.
 # Vložení: na dashboardu Upravit → Přidat kartu → Ruční (YAML) → vložit.
 # Značky LOKALITA a SKUTECNA_VYROBA nahraďte stejně jako v chmi_aladin.yaml.
@@ -23,11 +23,13 @@ entities:
       color: "#ffa600"
     x: >-
       $ex [...(hass.states['sensor.LOKALITA_fve_vyroba_dnes']?.attributes.hourly || []),
-      ...(hass.states['sensor.LOKALITA_fve_vyroba_zitra']?.attributes.hourly || [])]
+      ...(hass.states['sensor.LOKALITA_fve_vyroba_zitra']?.attributes.hourly || []),
+      ...(hass.states['sensor.LOKALITA_fve_vyroba_pozitri']?.attributes.hourly || [])]
       .map((h) => new Date(new Date(h.period_start).getTime() + 1800000))
     "y": >-
       $ex [...(hass.states['sensor.LOKALITA_fve_vyroba_dnes']?.attributes.hourly || []),
-      ...(hass.states['sensor.LOKALITA_fve_vyroba_zitra']?.attributes.hourly || [])]
+      ...(hass.states['sensor.LOKALITA_fve_vyroba_zitra']?.attributes.hourly || []),
+      ...(hass.states['sensor.LOKALITA_fve_vyroba_pozitri']?.attributes.hourly || [])]
       .map((h) => h.pv_wh)
   - entity: ""
     name: Bez korekce
@@ -39,12 +41,21 @@ entities:
       shape: hvh
     x: >-
       $ex [...(hass.states['sensor.LOKALITA_fve_vyroba_dnes']?.attributes.hourly || []),
-      ...(hass.states['sensor.LOKALITA_fve_vyroba_zitra']?.attributes.hourly || [])]
+      ...(hass.states['sensor.LOKALITA_fve_vyroba_zitra']?.attributes.hourly || []),
+      ...(hass.states['sensor.LOKALITA_fve_vyroba_pozitri']?.attributes.hourly || [])]
       .map((h) => new Date(new Date(h.period_start).getTime() + 1800000))
     "y": >-
       $ex [...(hass.states['sensor.LOKALITA_fve_vyroba_dnes']?.attributes.hourly || []),
-      ...(hass.states['sensor.LOKALITA_fve_vyroba_zitra']?.attributes.hourly || [])]
+      ...(hass.states['sensor.LOKALITA_fve_vyroba_zitra']?.attributes.hourly || []),
+      ...(hass.states['sensor.LOKALITA_fve_vyroba_pozitri']?.attributes.hourly || [])]
       .map((h) => h.pv_wh_raw)
+  # Minulé předpovědi: historie senzoru „FVE výkon nyní“ (předpověď pro danou hodinu).
+  - entity: sensor.LOKALITA_fve_vykon_nyni
+    name: Předpověď (historie)
+    line:
+      color: "#ffa600"
+      width: 1.5
+      shape: hv
   # Skutečný výkon z historie HA.
   - entity: sensor.SKUTECNA_VYROBA
     name: Skutečnost
