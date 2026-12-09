@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 import logging
+from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -13,6 +14,9 @@ from homeassistant.util import dt as dt_util
 
 from .api import AladinClient, AladinError, ForecastData, HourlyPoint
 from .const import DOMAIN
+
+if TYPE_CHECKING:
+    from .learner import AladinLearner
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,6 +43,7 @@ class AladinCoordinator(DataUpdateCoordinator[ForecastData]):
             update_interval=update_interval,
         )
         self.client = client
+        self.learner: AladinLearner | None = None
 
     async def _async_update_data(self) -> ForecastData:
         try:

@@ -22,8 +22,13 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import AladinClient, AladinError
 from .const import (
+    CONF_ACTUAL_SENSOR,
     CONF_ADD_PLANE,
     CONF_AZIMUTH,
+    CONF_CORRECTION,
+    CONF_SOC_FULL,
+    CONF_SOC_SENSOR,
+    DEFAULT_SOC_FULL,
     CONF_INVERTER_KW,
     CONF_KWP,
     CONF_LOSSES,
@@ -227,16 +232,37 @@ class PlaneSubentryFlow(ConfigSubentryFlow):
         )
 
 
+VALID_ACTUAL_UNITS = {"W", "kW", "MW", "Wh", "kWh", "MWh"}
+
+
 class AladinOptionsFlow(OptionsFlow):
-    """Úprava nastavení (interval, společný střídač)."""
+    """Úprava nastavení (interval, společný střídač, samoučení)."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        opts = dict(self.config_entry.options)
         if user_input is not None:
-            return self.async_create_entry(data={**self.config_entry.options, **user_input})
+            actual = user_input.get(CONF_ACTUAL_SENSOR)
+            if actual:
+                state = self.hass.states.get(actual)
+                unit = state.attributes.get("unit_of_measurement") if state else None
+                if unit not in VALID_ACTUAL_UNITS:
+                    errors[CONF_ACTUAL_SENSOR] = "invalid_actual_unit"
+            if not errors:
+                # Nevyplněné volitelné senzory se z voleb odeberou.
+                base = {
+                    k: v
+                    for k, v in opts.items()
+                    if k not in (CONF_ACTUAL_SENSOR, CONF_SOC_SENSOR)
+                }
+                return self.async_create_entry(data={**base, **user_input})
+            opts.update(user_input)
 
-        opts = self.config_entry.options
+        def _suggested(key: str) -> dict[str, Any]:
+            return {"suggested_value": opts.get(key)} if opts.get(key) else {}
+
         schema = vol.Schema(
             {
                 vol.Required(
@@ -244,6 +270,22 @@ class AladinOptionsFlow(OptionsFlow):
                     default=opts.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL),
                 ): _num(MIN_UPDATE_INTERVAL, 360, 1, "min"),
                 **_inverter_field(opts.get(CONF_INVERTER_KW, DEFAULT_INVERTER_KW)),
+                vol.Optional(
+                    CONF_ACTUAL_SENSOR, description=_suggested(CONF_ACTUAL_SENSOR)
+                ): selector.EntitySelector(
+                    # bez filtru device_class – ne každý střídač ji u senzorů vyplňuje;
+                    # jednotka (W/kW/Wh/kWh) se ověřuje při uložení
+                    selector.EntitySelectorConfig(domain="sensor")
+                ),
+                vol.Optional(
+                    CONF_SOC_SENSOR, description=_suggested(CONF_SOC_SENSOR)
+                ): selector.EntitySelector(selector.EntitySelectorConfig(domain="sensor")),
+                vol.Required(
+                    CONF_SOC_FULL, default=opts.get(CONF_SOC_FULL, DEFAULT_SOC_FULL)
+                ): _num(50, 100, 1, "%"),
+                vol.Required(
+                    CONF_CORRECTION, default=opts.get(CONF_CORRECTION, True)
+                ): bool,
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

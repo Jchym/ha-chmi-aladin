@@ -15,6 +15,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import (
     PERCENTAGE,
+    EntityCategory,
     UnitOfEnergy,
     UnitOfIrradiance,
     UnitOfPower,
@@ -141,7 +142,11 @@ _RAD_FIELDS = {
     "dhi": _val("diffuse_radiation"),
     "cloud_cover": _val("cloud_cover"),
 }
-_PV_FIELDS = {"pv_wh": _pv, "temperature": _val("temperature_2m")}
+_PV_FIELDS = {
+    "pv_wh": _pv,
+    "pv_wh_raw": lambda _pid: lambda p: p.pv_raw_total,  # bez naučené korekce
+    "temperature": _val("temperature_2m"),
+}
 _PLANE_FIELDS = {"pv_wh": _pv, "gti": _gti, "temperature": _val("temperature_2m")}
 
 _IRR = dict(
@@ -205,6 +210,72 @@ PLANE_ONLY_SENSORS: tuple[AladinSensorDescription, ...] = (
 )
 
 
+def _accuracy_value(c: AladinCoordinator, _pid: str | None) -> float | None:
+    acc = c.learner.acc_30 if c.learner else None
+    return acc.get("ratio_corrected") if acc else None
+
+
+def _accuracy_attrs(c: AladinCoordinator, _pid: str | None) -> dict[str, Any]:
+    learner = c.learner
+    return {
+        "posledni_7_dni": learner.acc_7 if learner else None,
+        "poslednich_30_dni": learner.acc_30 if learner else None,
+        "vysvetleni": (
+            "Poměr skutečné výroby k předpovědi (100 % = přesně). Počítá se jen "
+            "z hodin, kdy výroba nebyla omezená plnou baterií. ratio_raw = bez "
+            "korekce, ratio_corrected = s naučenou korekcí."
+        ),
+    }
+
+
+def _calibration_value(c: AladinCoordinator, _pid: str | None) -> float | None:
+    model = c.learner.model if c.learner else None
+    return round(model.k * 100, 1) if model and model.samples >= 10 else None
+
+
+def _calibration_attrs(c: AladinCoordinator, _pid: str | None) -> dict[str, Any]:
+    learner = c.learner
+    if learner is None:
+        return {}
+    model = learner.model
+    shade = []
+    if model:
+        shade = [
+            {"azimut": az, "vyska": el, "propustnost": s, "hodin": model.counts.get((az, el), 0)}
+            for (az, el), s in sorted(model.shade.items())
+        ]
+    return {
+        "korekce_zapnuta": c.client.correction is not None,
+        "hodin_k_uceni": model.samples if model else 0,
+        "jasnych_hodin": model.clear_samples if model else 0,
+        "posledni_uceni": learner.last_learned.isoformat() if learner.last_learned else None,
+        "chyba": learner.last_error,
+        "stineni_pocet_policek": sum(1 for s in shade if s["propustnost"] < 0.8),
+        "mapa_stineni": shade,
+    }
+
+
+LEARNING_SENSORS: tuple[AladinSensorDescription, ...] = (
+    AladinSensorDescription(
+        key="pv_accuracy",
+        translation_key="pv_accuracy",
+        value_fn=_accuracy_value,
+        attrs_fn=_accuracy_attrs,
+        native_unit_of_measurement=PERCENTAGE,
+        icon="mdi:target",
+    ),
+    AladinSensorDescription(
+        key="pv_calibration",
+        translation_key="pv_calibration",
+        value_fn=_calibration_value,
+        attrs_fn=_calibration_attrs,
+        native_unit_of_measurement=PERCENTAGE,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        icon="mdi:tune-variant",
+    ),
+)
+
+
 def _plane_description(desc: AladinSensorDescription) -> AladinSensorDescription:
     """U plochy ukazovat hodinový rozpis včetně ozáření panelu."""
     if desc.attrs_fn is None:
@@ -227,6 +298,8 @@ async def async_setup_entry(
         entities += [
             AladinSensor(coordinator, desc) for desc in PV_SENSORS + TOTAL_ONLY_SENSORS
         ]
+        if coordinator.learner is not None:
+            entities += [AladinSensor(coordinator, desc) for desc in LEARNING_SENSORS]
     async_add_entities(entities)
 
     if system is None:

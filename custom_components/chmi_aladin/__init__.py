@@ -15,8 +15,11 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_change
 
 from .api import AladinClient, PlaneConfig, PvSystem
+from .learner import AladinLearner
 from .const import (
+    CONF_ACTUAL_SENSOR,
     CONF_AZIMUTH,
+    CONF_CORRECTION,
     CONF_INVERTER_KW,
     CONF_KWP,
     CONF_LOSSES,
@@ -83,6 +86,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: AladinConfigEntry) -> bo
         minutes=entry.options.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)
     )
     coordinator = AladinCoordinator(hass, entry, client, interval)
+
+    learner: AladinLearner | None = None
+    if client.system is not None and entry.options.get(CONF_ACTUAL_SENSOR):
+        learner = AladinLearner(hass, entry.entry_id, client, dict(entry.options))
+        await learner.async_load()
+        if entry.options.get(CONF_CORRECTION, True):
+            client.correction = learner.model
+    coordinator.learner = learner
+
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
 
@@ -94,6 +106,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: AladinConfigEntry) -> bo
     entry.async_on_unload(
         async_track_time_change(hass, _hour_tick, minute=0, second=5)
     )
+
+    if learner is not None:
+
+        async def _async_learn(_now: datetime | None = None) -> None:
+            if await learner.async_learn():
+                if entry.options.get(CONF_CORRECTION, True):
+                    client.correction = learner.model
+                await coordinator.async_request_refresh()
+            else:
+                coordinator.async_update_listeners()
+
+        # Učení na pozadí po startu (první běh projde celou historii) a pak denně.
+        entry.async_create_background_task(
+            hass, _async_learn(), f"{DOMAIN}_learn_{entry.entry_id}"
+        )
+        entry.async_on_unload(
+            async_track_time_change(hass, _async_learn, hour=1, minute=20, second=0)
+        )
     # Změna voleb i přidání/úprava/odebrání plochy -> znovu načíst.
     entry.async_on_unload(entry.add_update_listener(_async_reload))
 

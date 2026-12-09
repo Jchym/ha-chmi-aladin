@@ -9,6 +9,7 @@ DOMAIN: Final = "chmi_aladin"
 ATTRIBUTION: Final = "Data: ČHMÚ ALADIN přes Open-Meteo.com (CC BY 4.0)"
 
 API_URL: Final = "https://api.open-meteo.com/v1/forecast"
+HISTORY_API_URL: Final = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 FORECAST_DAYS: Final = 3  # ALADIN pokrývá 3 dny, delší horizont vrací prázdné hodnoty
 
 # Konfigurace (entry.data)
@@ -48,6 +49,14 @@ DEFAULT_KWP: Final = 5.0
 DEFAULT_LOSSES: Final = 14.0  # %
 DEFAULT_INVERTER_KW: Final = 0.0  # 0 = bez omezení
 DEFAULT_TEMP_COEFF: Final = -0.37  # %/°C (typický krystalický křemík)
+
+# Samoučení (entry.options)
+CONF_ACTUAL_SENSOR: Final = "actual_sensor"  # skutečná výroba (W nebo kWh)
+CONF_SOC_SENSOR: Final = "soc_sensor"  # stav baterie (%), volitelné
+CONF_SOC_FULL: Final = "soc_full"  # % – nad touto hodnotou se hodina neučí
+CONF_CORRECTION: Final = "correction"  # použít naučenou korekci v předpovědi
+DEFAULT_SOC_FULL: Final = 95.0
+LEARN_DAYS: Final = 365  # maximální stáří dat pro učení
 
 NOCT: Final = 45.0  # °C, jmenovitá provozní teplota článku
 

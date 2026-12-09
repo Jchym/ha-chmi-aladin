@@ -13,6 +13,7 @@ Vlastní integrace pro Home Assistant. Stahuje předpověď z numerického model
 - **Odhad výroby FVE** (volitelně, libovolný počet ploch / stringů):
   - **celkem** za všechny plochy: výkon nyní a za hodinu, výroba dnes, zbývá dnes, zítra a pozítří, špička výkonu a její čas,
   - **pro každou plochu** zvlášť (vlastní zařízení): ozáření panelů, výkon a výroba.
+- **Samoučení** (volitelně): integrace porovnává předpověď se skutečnou výrobou a naučí se kalibraci a **stínění** (stromy, komíny, sousední budovy).
 - **Napojení na Energy dashboard** jako předpověď solární výroby (Nastavení → Panely → Energie → Solární panely → Předpověď výroby).
 
 Senzory s denními součty mají atribut `hourly` s hodinovým rozpisem. Hodí se pro grafy (např. ApexCharts card) a automatizace.
@@ -58,6 +59,36 @@ Máte víc střídačů s vlastními limity? Přidejte integraci pro každý st�
 Při aktualizaci se původní nastavení FVE samo převede na plochu „FVE“. Celkové senzory si ponechají své entity a historii. Senzor ozáření panelů se přesune k ploše.
 
 Pokud jste měl integraci přidanou vícekrát kvůli více orientacím, můžete teď plochy přidat k jedné integraci a ostatní odebrat. Senzory ostatních ploch pak dostanou nové entity.
+
+## Samoučení
+
+Zapnete ho v **Konfigurovat** výběrem senzoru skutečné výroby. Může to být výkon panelů (W/kW) nebo vyrobená energie (Wh/kWh), stačí senzor s dlouhodobými statistikami (`state_class`).
+
+| Volba | Význam |
+|---|---|
+| Senzor skutečné výroby | zapne učení (celá FVE dohromady) |
+| Senzor stavu baterie (SOC) | volitelné; hodiny s plnou baterií se neučí, střídač v nich mohl omezit výkon |
+| Hranice plné baterie | výchozí 95 % |
+| Používat naučenou korekci | vypnuté = jen se učí a měří přesnost, předpověď se nemění |
+
+**Jak to funguje:**
+- Hodinová výroba se bere ze statistik HA, takže se integrace **hned po zapnutí naučí z historie** (až 365 dní).
+- Data modelu ALADIN za stejné hodiny se stahují z Open-Meteo Historical Forecast API.
+- Ozáření panelu se rozloží na **přímé slunce** a **rozptýlené světlo**.
+- Stín se učí v mapě oblohy **azimut × výška slunce** (políčka 10° × 5°), ne podle hodin. Strom tedy stíní při stejné poloze slunce v kterékoli roční době.
+- **Kalibrace** zachytí celkový rozdíl mezi modelem a skutečností (ztráty, stáří panelů…).
+- Statistika je robustní: hodiny s plnou baterií, nízkým sluncem nebo zataženo se neučí. Odlehlé hodnoty (sníh, výpadek) výsledek nezkreslí.
+- Učí se při startu a pak každou noc v 1:20.
+
+**Senzory:**
+- **FVE přesnost předpovědi (30 dní):** poměr skutečnosti k předpovědi (100 % = přesně). V atributech je srovnání bez korekce a s korekcí za 7 a 30 dní.
+- **FVE kalibrace** (diagnostika): naučená kalibrace. V atributu `mapa_stineni` jsou políčka oblohy s propustností (1 = bez stínu, 0 = úplný stín).
+- Senzory výroby mají v hodinovém rozpisu i `pv_wh_raw` (předpověď bez korekce).
+
+**Omezení:**
+- Při jednom senzoru výroby se učí stín celé FVE dohromady.
+- Listnatý strom stíní v létě víc než v zimě. Mapa se mění postupně, jak přibývají data.
+- Při změně ploch nebo senzorů začne učení znovu (opět z historie).
 
 ## Jak se počítá výroba
 

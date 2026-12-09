@@ -12,7 +12,8 @@ from typing import Any
 
 import aiohttp
 
-from .const import API_URL, FORECAST_DAYS, NOCT, ONE_HOUR
+from .const import API_URL, FORECAST_DAYS, HISTORY_API_URL, NOCT, ONE_HOUR
+from .learning import ShadingModel, beam_fraction, hour_sun
 
 HOURLY_VARS = [
     "temperature_2m",
@@ -119,8 +120,12 @@ class HourlyPoint:
     time: datetime  # UTC
     values: dict[str, Any]
     gti: dict[str, float | None] = field(default_factory=dict)  # plane_id -> W/m²
-    pv: dict[str, float] = field(default_factory=dict)  # plane_id -> W (po ořezu)
-    pv_total: float | None = None  # W po ořezu střídačem; None = bez FVE
+    pv: dict[str, float] = field(default_factory=dict)  # plane_id -> W (po korekci a ořezu)
+    pv_total: float | None = None  # W po korekci a ořezu střídačem; None = bez FVE
+    pv_raw_total: float | None = None  # W bez korekce a bez ořezu (pro učení a srovnání)
+    f_beam: float = 0.0  # podíl přímého slunce (vážený výkonem ploch)
+    sun_az: float = 0.0
+    sun_el: float = 0.0
 
     @property
     def start(self) -> datetime:
@@ -192,10 +197,12 @@ def parse_response(
     payload: dict[str, Any],
     system: PvSystem | None = None,
     plane_gti: dict[str, dict[int, float | None]] | None = None,
+    model: ShadingModel | None = None,
 ) -> ForecastData:
     """Převede JSON (timeformat=unixtime) na ForecastData.
 
     `plane_gti` je pro každou plochu mapování unix čas -> GTI.
+    `model` je naučená korekce (None = bez korekce).
     """
     _check(payload)
     plane_gti = plane_gti or {}
@@ -222,7 +229,8 @@ def parse_response(
             continue  # konec horizontu modelu
         point = HourlyPoint(time=_ts(raw_time), values=values)
         if data.has_pv:
-            _compute_pv(point, system, plane_gti, int(raw_time))
+            point.sun_az, point.sun_el = hour_sun(point.start, data.latitude, data.longitude)
+            _compute_pv(point, system, plane_gti, int(raw_time), model)
         data.hourly.append(point)
 
     daily = payload.get("daily") or {}
@@ -246,18 +254,34 @@ def _compute_pv(
     system: PvSystem,
     plane_gti: dict[str, dict[int, float | None]],
     unix_time: int,
+    model: ShadingModel | None = None,
 ) -> None:
-    """Spočítá výkon ploch a ořízne celkový výkon společným střídačem.
+    """Spočítá výkon ploch, použije naučenou korekci a ořízne celkový výkon
+    společným střídačem.
 
     Při ořezu se výkon jednotlivých ploch poměrně sníží, aby jejich součet
-    odpovídal celku.
+    odpovídal celku. Poloha slunce (`point.sun_az/sun_el`) musí být vyplněná.
     """
     temperature = point.get("temperature_2m")
+    dni = point.get("direct_normal_irradiance")
     raw: dict[str, float] = {}
+    corrected: dict[str, float] = {}
+    beam_weighted = 0.0
     for plane in system.planes:
         gti = plane_gti.get(plane.plane_id, {}).get(unix_time)
         point.gti[plane.plane_id] = gti
-        raw[plane.plane_id] = plane.power(gti, temperature)
+        power = plane.power(gti, temperature)
+        f_beam = beam_fraction(
+            plane.tilt, plane.azimuth, point.sun_az, point.sun_el, dni, gti
+        )
+        raw[plane.plane_id] = power
+        beam_weighted += power * f_beam
+        corrected[plane.plane_id] = (
+            power * model.factor(point.sun_az, point.sun_el, f_beam) if model else power
+        )
+    point.pv_raw_total = sum(raw.values())
+    point.f_beam = beam_weighted / point.pv_raw_total if point.pv_raw_total else 0.0
+    raw = corrected
     total = sum(raw.values())
     limit = system.inverter_kw * 1000.0
     scale = limit / total if limit > 0 and total > limit else 1.0
@@ -281,6 +305,7 @@ class AladinClient:
         self.longitude = longitude
         self.model = model
         self.system = system
+        self.correction: ShadingModel | None = None  # naučená korekce
 
     def _base_params(self) -> dict[str, str]:
         return {
@@ -310,10 +335,10 @@ class AladinClient:
             "azimuth": f"{plane.om_azimuth:g}",
         }
 
-    async def _fetch(self, params: dict[str, str]) -> dict[str, Any]:
+    async def _fetch(self, params: dict[str, str], url: str = API_URL) -> dict[str, Any]:
         try:
-            async with asyncio.timeout(30):
-                resp = await self._session.get(API_URL, params=params)
+            async with asyncio.timeout(60):
+                resp = await self._session.get(url, params=params)
                 payload = await resp.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise AladinError(f"Chyba spojení s Open-Meteo: {err}") from err
@@ -322,16 +347,61 @@ class AladinClient:
             raise AladinError(f"HTTP {resp.status}: {reason or 'neznámá chyba'}")
         return _check(payload)
 
+    @staticmethod
+    def _plane_gti(planes, payloads) -> dict[str, dict[int, float | None]]:
+        result: dict[str, dict[int, float | None]] = {}
+        for plane, payload in zip(planes, payloads):
+            hourly = payload.get("hourly") or {}
+            result[plane.plane_id] = dict(
+                zip(hourly.get("time") or [], hourly.get("global_tilted_irradiance") or [])
+            )
+        return result
+
     async def async_get_forecast(self) -> ForecastData:
         planes = self.system.planes if self.system else ()
         results = await asyncio.gather(
             self._fetch(self.build_params()),
             *(self._fetch(self.build_plane_params(p)) for p in planes),
         )
-        plane_gti: dict[str, dict[int, float | None]] = {}
-        for plane, payload in zip(planes, results[1:]):
-            hourly = payload.get("hourly") or {}
-            plane_gti[plane.plane_id] = dict(
-                zip(hourly.get("time") or [], hourly.get("global_tilted_irradiance") or [])
-            )
-        return parse_response(results[0], self.system, plane_gti)
+        return parse_response(
+            results[0], self.system, self._plane_gti(planes, results[1:]), self.correction
+        )
+
+    async def async_get_history(self, start: date, end: date) -> list[HourlyPoint]:
+        """Data modelu za minulé dny (Open-Meteo Historical Forecast API).
+
+        Vrací hodiny se surovým výkonem FVE (bez korekce) pro učení.
+        """
+        if self.system is None or not self.system.planes:
+            return []
+        planes = self.system.planes
+        base = {
+            "latitude": f"{self.latitude:.5f}",
+            "longitude": f"{self.longitude:.5f}",
+            "models": self.model,
+            "timezone": "auto",
+            "timeformat": "unixtime",
+            "start_date": start.isoformat(),
+            "end_date": end.isoformat(),
+        }
+        main = {
+            **base,
+            "hourly": "temperature_2m,shortwave_radiation,direct_normal_irradiance",
+        }
+        plane_params = [
+            {
+                **base,
+                "hourly": "global_tilted_irradiance",
+                "tilt": f"{p.tilt:g}",
+                "azimuth": f"{p.om_azimuth:g}",
+            }
+            for p in planes
+        ]
+        results = await asyncio.gather(
+            self._fetch(main, HISTORY_API_URL),
+            *(self._fetch(p, HISTORY_API_URL) for p in plane_params),
+        )
+        data = parse_response(
+            results[0], self.system, self._plane_gti(planes, results[1:]), None
+        )
+        return data.hourly

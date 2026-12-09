@@ -75,9 +75,22 @@
         "title": "Settings",
         "data": {
           "update_interval": "Update interval",
-          "inverter_kw": "Inverter max power – shared by all planes (0 = no limit)"
+          "inverter_kw": "Inverter max power – shared by all planes (0 = no limit)",
+          "actual_sensor": "Actual PV production sensor (W or kWh)",
+          "soc_sensor": "Battery state of charge sensor (optional)",
+          "soc_full": "Battery full threshold",
+          "correction": "Apply learned correction to the forecast"
+        },
+        "data_description": {
+          "actual_sensor": "Enables self-learning: the integration compares the forecast with actual production and learns calibration and shading (trees, chimneys). It uses Home Assistant long-term statistics, so it also learns from history.",
+          "soc_sensor": "For systems with a battery: hours with a full battery are skipped, as the inverter may have curtailed the panels.",
+          "soc_full": "Hours in which the SOC reached this value are skipped when learning.",
+          "correction": "Off = only learn and report accuracy, the forecast is not changed."
         }
       }
+    },
+    "error": {
+      "invalid_actual_unit": "The sensor must use W, kW, Wh or kWh."
     }
   },
   "selector": {
@@ -91,28 +104,78 @@
   },
   "entity": {
     "sensor": {
-      "ghi_now": { "name": "Global irradiance" },
-      "ghi_next_hour": { "name": "Global irradiance next hour" },
-      "dni_now": { "name": "Direct normal irradiance" },
-      "dhi_now": { "name": "Diffuse irradiance" },
-      "gti_now": { "name": "Panel irradiance" },
-      "radiation_today": { "name": "Solar radiation today" },
-      "radiation_remaining_today": { "name": "Solar radiation remaining today" },
-      "radiation_tomorrow": { "name": "Solar radiation tomorrow" },
-      "radiation_day_2": { "name": "Solar radiation day after tomorrow" },
-      "sunshine_today": { "name": "Sunshine today" },
-      "sunshine_tomorrow": { "name": "Sunshine tomorrow" },
-      "cloud_cover": { "name": "Cloud cover" },
-      "pv_power_now": { "name": "PV power now" },
-      "pv_power_next_hour": { "name": "PV power next hour" },
-      "pv_energy_today": { "name": "PV energy today" },
-      "pv_energy_remaining_today": { "name": "PV energy remaining today" },
-      "pv_energy_tomorrow": { "name": "PV energy tomorrow" },
-      "pv_energy_day_2": { "name": "PV energy day after tomorrow" },
-      "pv_peak_power_today": { "name": "PV peak power today" },
-      "pv_peak_time_today": { "name": "PV peak time today" },
-      "pv_peak_power_tomorrow": { "name": "PV peak power tomorrow" },
-      "pv_peak_time_tomorrow": { "name": "PV peak time tomorrow" }
+      "ghi_now": {
+        "name": "Global irradiance"
+      },
+      "ghi_next_hour": {
+        "name": "Global irradiance next hour"
+      },
+      "dni_now": {
+        "name": "Direct normal irradiance"
+      },
+      "dhi_now": {
+        "name": "Diffuse irradiance"
+      },
+      "gti_now": {
+        "name": "Panel irradiance"
+      },
+      "radiation_today": {
+        "name": "Solar radiation today"
+      },
+      "radiation_remaining_today": {
+        "name": "Solar radiation remaining today"
+      },
+      "radiation_tomorrow": {
+        "name": "Solar radiation tomorrow"
+      },
+      "radiation_day_2": {
+        "name": "Solar radiation day after tomorrow"
+      },
+      "sunshine_today": {
+        "name": "Sunshine today"
+      },
+      "sunshine_tomorrow": {
+        "name": "Sunshine tomorrow"
+      },
+      "cloud_cover": {
+        "name": "Cloud cover"
+      },
+      "pv_power_now": {
+        "name": "PV power now"
+      },
+      "pv_power_next_hour": {
+        "name": "PV power next hour"
+      },
+      "pv_energy_today": {
+        "name": "PV energy today"
+      },
+      "pv_energy_remaining_today": {
+        "name": "PV energy remaining today"
+      },
+      "pv_energy_tomorrow": {
+        "name": "PV energy tomorrow"
+      },
+      "pv_energy_day_2": {
+        "name": "PV energy day after tomorrow"
+      },
+      "pv_peak_power_today": {
+        "name": "PV peak power today"
+      },
+      "pv_peak_time_today": {
+        "name": "PV peak time today"
+      },
+      "pv_peak_power_tomorrow": {
+        "name": "PV peak power tomorrow"
+      },
+      "pv_peak_time_tomorrow": {
+        "name": "PV peak time tomorrow"
+      },
+      "pv_accuracy": {
+        "name": "PV forecast accuracy (30 days)"
+      },
+      "pv_calibration": {
+        "name": "PV calibration"
+      }
     }
   }
 }
