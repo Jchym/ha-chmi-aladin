@@ -15,11 +15,11 @@ async def async_get_solar_forecast(
     if entry is None or entry.domain != DOMAIN:
         return None
     coordinator = getattr(entry, "runtime_data", None)
-    if coordinator is None or coordinator.data is None or coordinator.data.pv is None:
+    if coordinator is None or coordinator.data is None or not coordinator.data.has_pv:
         return None
     return {
         "wh_hours": {
-            point.start.isoformat(): round(point.pv_power or 0)
+            point.start.isoformat(): round(point.pv_total or 0)
             for point in coordinator.data.hourly
         }
     }

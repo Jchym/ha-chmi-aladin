@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import logging
+from types import MappingProxyType
+from typing import Any
 
-from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE, Platform
+from homeassistant.config_entries import ConfigSubentry
+from homeassistant.const import CONF_LATITUDE, CONF_LONGITUDE, CONF_NAME, Platform
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_change
 
-from .api import AladinClient, PvConfig
+from .api import AladinClient, PlaneConfig, PvSystem
 from .const import (
     CONF_AZIMUTH,
     CONF_INVERTER_KW,
@@ -27,23 +32,42 @@ from .const import (
     DEFAULT_TEMP_COEFF,
     DEFAULT_TILT,
     DEFAULT_UPDATE_INTERVAL,
+    DOMAIN,
     MODEL_SEAMLESS,
+    SUBENTRY_PLANE,
 )
 from .coordinator import AladinConfigEntry, AladinCoordinator
 
+_LOGGER = logging.getLogger(__name__)
+
 PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.WEATHER]
+PLANE_KEYS = (CONF_TILT, CONF_AZIMUTH, CONF_KWP, CONF_LOSSES, CONF_TEMP_COEFF)
 
 
-def pv_config_from_options(options: dict) -> PvConfig | None:
-    if not options.get(CONF_PV_ENABLED):
+def plane_from_subentry(subentry: ConfigSubentry) -> PlaneConfig:
+    data = subentry.data
+    return PlaneConfig(
+        plane_id=subentry.subentry_id,
+        name=subentry.title,
+        tilt=float(data.get(CONF_TILT, DEFAULT_TILT)),
+        azimuth=float(data.get(CONF_AZIMUTH, DEFAULT_AZIMUTH)),
+        kwp=float(data.get(CONF_KWP, DEFAULT_KWP)),
+        losses=float(data.get(CONF_LOSSES, DEFAULT_LOSSES)),
+        temp_coeff=float(data.get(CONF_TEMP_COEFF, DEFAULT_TEMP_COEFF)),
+    )
+
+
+def pv_system_from_entry(entry: AladinConfigEntry) -> PvSystem | None:
+    planes = tuple(
+        plane_from_subentry(sub)
+        for sub in entry.subentries.values()
+        if sub.subentry_type == SUBENTRY_PLANE
+    )
+    if not planes:
         return None
-    return PvConfig(
-        tilt=float(options.get(CONF_TILT, DEFAULT_TILT)),
-        azimuth=float(options.get(CONF_AZIMUTH, DEFAULT_AZIMUTH)),
-        kwp=float(options.get(CONF_KWP, DEFAULT_KWP)),
-        losses=float(options.get(CONF_LOSSES, DEFAULT_LOSSES)),
-        inverter_kw=float(options.get(CONF_INVERTER_KW, DEFAULT_INVERTER_KW)),
-        temp_coeff=float(options.get(CONF_TEMP_COEFF, DEFAULT_TEMP_COEFF)),
+    return PvSystem(
+        planes=planes,
+        inverter_kw=float(entry.options.get(CONF_INVERTER_KW, DEFAULT_INVERTER_KW)),
     )
 
 
@@ -53,7 +77,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AladinConfigEntry) -> bo
         latitude=entry.data[CONF_LATITUDE],
         longitude=entry.data[CONF_LONGITUDE],
         model=entry.data.get(CONF_MODEL, MODEL_SEAMLESS),
-        pv=pv_config_from_options(dict(entry.options)),
+        system=pv_system_from_entry(entry),
     )
     interval = timedelta(
         minutes=entry.options.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)
@@ -70,6 +94,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: AladinConfigEntry) -> bo
     entry.async_on_unload(
         async_track_time_change(hass, _hour_tick, minute=0, second=5)
     )
+    # Změna voleb i přidání/úprava/odebrání plochy -> znovu načíst.
     entry.async_on_unload(entry.add_update_listener(_async_reload))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -82,3 +107,37 @@ async def _async_reload(hass: HomeAssistant, entry: AladinConfigEntry) -> None:
 
 async def async_unload_entry(hass: HomeAssistant, entry: AladinConfigEntry) -> bool:
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: AladinConfigEntry) -> bool:
+    """Verze 1 (jedna plocha v options) -> verze 2 (plochy jako podzáznamy)."""
+    if entry.version > 2:
+        return False
+
+    if entry.version == 1:
+        old: dict[str, Any] = dict(entry.options)
+        new_options = {
+            CONF_UPDATE_INTERVAL: old.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL),
+            CONF_INVERTER_KW: old.get(CONF_INVERTER_KW, DEFAULT_INVERTER_KW),
+        }
+        if old.get(CONF_PV_ENABLED):
+            plane_data = {k: old[k] for k in PLANE_KEYS if k in old}
+            hass.config_entries.async_add_subentry(
+                entry,
+                ConfigSubentry(
+                    data=MappingProxyType(plane_data),
+                    subentry_type=SUBENTRY_PLANE,
+                    title="FVE",
+                    unique_id=None,
+                ),
+            )
+        # Ozáření panelu je nově senzor každé plochy; starý senzor odstranit.
+        ent_reg = er.async_get(hass)
+        if old_id := ent_reg.async_get_entity_id(
+            "sensor", DOMAIN, f"{entry.entry_id}_gti_now"
+        ):
+            ent_reg.async_remove(old_id)
+        hass.config_entries.async_update_entry(entry, options=new_options, version=2)
+        _LOGGER.info("Nastavení %s převedeno na verzi 2 (FVE plochy)", entry.title)
+
+    return True

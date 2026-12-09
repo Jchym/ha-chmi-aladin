@@ -1,4 +1,4 @@
-"""Config flow pro ČHMÚ Aladin."""
+"""Config flow pro ČHMÚ Aladin (lokalita + FVE plochy jako podzáznamy)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,10 @@ from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
+    ConfigSubentryData,
+    ConfigSubentryFlow,
     OptionsFlow,
+    SubentryFlowResult,
 )
 from homeassistant.const import CONF_LATITUDE, CONF_LOCATION, CONF_LONGITUDE, CONF_NAME
 from homeassistant.core import callback
@@ -19,12 +22,12 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import AladinClient, AladinError
 from .const import (
+    CONF_ADD_PLANE,
     CONF_AZIMUTH,
     CONF_INVERTER_KW,
     CONF_KWP,
     CONF_LOSSES,
     CONF_MODEL,
-    CONF_PV_ENABLED,
     CONF_TEMP_COEFF,
     CONF_TILT,
     CONF_UPDATE_INTERVAL,
@@ -39,7 +42,10 @@ from .const import (
     MIN_UPDATE_INTERVAL,
     MODEL_SEAMLESS,
     MODELS,
+    SUBENTRY_PLANE,
 )
+
+PLANE_KEYS = (CONF_TILT, CONF_AZIMUTH, CONF_KWP, CONF_LOSSES, CONF_TEMP_COEFF)
 
 
 def _num(min_v: float, max_v: float, step: float, unit: str | None = None):
@@ -54,9 +60,10 @@ def _num(min_v: float, max_v: float, step: float, unit: str | None = None):
     )
 
 
-def _pv_schema(defaults: dict[str, Any]) -> vol.Schema:
+def _plane_schema(defaults: dict[str, Any], name: str) -> vol.Schema:
     return vol.Schema(
         {
+            vol.Required(CONF_NAME, default=name): str,
             vol.Required(
                 CONF_TILT, default=defaults.get(CONF_TILT, DEFAULT_TILT)
             ): _num(0, 90, 1, "°"),
@@ -70,10 +77,6 @@ def _pv_schema(defaults: dict[str, Any]) -> vol.Schema:
                 CONF_LOSSES, default=defaults.get(CONF_LOSSES, DEFAULT_LOSSES)
             ): _num(0, 50, 0.5, "%"),
             vol.Required(
-                CONF_INVERTER_KW,
-                default=defaults.get(CONF_INVERTER_KW, DEFAULT_INVERTER_KW),
-            ): _num(0, 1000, 0.1, "kW"),
-            vol.Required(
                 CONF_TEMP_COEFF,
                 default=defaults.get(CONF_TEMP_COEFF, DEFAULT_TEMP_COEFF),
             ): _num(-1, 0, 0.01, "%/°C"),
@@ -81,10 +84,18 @@ def _pv_schema(defaults: dict[str, Any]) -> vol.Schema:
     )
 
 
+def _inverter_field(default: float) -> dict:
+    return {vol.Required(CONF_INVERTER_KW, default=default): _num(0, 1000, 0.1, "kW")}
+
+
+def _split_plane(user_input: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    return user_input[CONF_NAME], {k: user_input[k] for k in PLANE_KEYS}
+
+
 class AladinConfigFlow(ConfigFlow, domain=DOMAIN):
     """Průvodce přidáním integrace."""
 
-    VERSION = 1
+    VERSION = 2
 
     def __init__(self) -> None:
         self._data: dict[str, Any] = {}
@@ -95,6 +106,13 @@ class AladinConfigFlow(ConfigFlow, domain=DOMAIN):
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
         return AladinOptionsFlow()
 
+    @classmethod
+    @callback
+    def async_get_supported_subentry_types(
+        cls, config_entry: ConfigEntry
+    ) -> dict[str, type[ConfigSubentryFlow]]:
+        return {SUBENTRY_PLANE: PlaneSubentryFlow}
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -102,6 +120,8 @@ class AladinConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             lat = float(user_input[CONF_LOCATION][CONF_LATITUDE])
             lon = float(user_input[CONF_LOCATION][CONF_LONGITUDE])
+            await self.async_set_unique_id(f"{lat:.4f}_{lon:.4f}")
+            self._abort_if_unique_id_configured()
             client = AladinClient(
                 async_get_clientsession(self.hass), lat, lon, user_input[CONF_MODEL]
             )
@@ -119,17 +139,9 @@ class AladinConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_MODEL: user_input[CONF_MODEL],
                 }
                 self._title = user_input[CONF_NAME]
-                if user_input[CONF_PV_ENABLED]:
-                    return await self.async_step_pv()
-                await self._async_set_uid(None)
-                return self.async_create_entry(
-                    title=self._title,
-                    data=self._data,
-                    options={
-                        CONF_PV_ENABLED: False,
-                        CONF_UPDATE_INTERVAL: DEFAULT_UPDATE_INTERVAL,
-                    },
-                )
+                if user_input[CONF_ADD_PLANE]:
+                    return await self.async_step_plane()
+                return self._create(None)
 
         home = {
             CONF_LATITUDE: self.hass.config.latitude,
@@ -148,46 +160,81 @@ class AladinConfigFlow(ConfigFlow, domain=DOMAIN):
                         options=MODELS, translation_key="model"
                     )
                 ),
-                vol.Required(CONF_PV_ENABLED, default=True): bool,
+                vol.Required(CONF_ADD_PLANE, default=True): bool,
             }
         )
         return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
 
-    async def async_step_pv(
+    async def async_step_plane(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        """První FVE plocha + společný střídač (další plochy se přidají později)."""
         if user_input is not None:
-            await self._async_set_uid(user_input)
-            return self.async_create_entry(
-                title=self._title,
-                data=self._data,
-                options={
-                    CONF_PV_ENABLED: True,
-                    CONF_UPDATE_INTERVAL: DEFAULT_UPDATE_INTERVAL,
-                    **user_input,
-                },
-            )
-        return self.async_show_form(step_id="pv", data_schema=_pv_schema({}))
+            return self._create(user_input)
+        schema = _plane_schema({}, "FVE").extend(_inverter_field(DEFAULT_INVERTER_KW))
+        return self.async_show_form(step_id="plane", data_schema=schema)
 
-    async def _async_set_uid(self, pv: dict[str, Any] | None) -> None:
-        uid = f"{self._data[CONF_LATITUDE]:.4f}_{self._data[CONF_LONGITUDE]:.4f}"
-        if pv:
-            uid += f"_{pv[CONF_TILT]:g}_{pv[CONF_AZIMUTH]:g}"
-        await self.async_set_unique_id(uid)
-        self._abort_if_unique_id_configured()
+    @callback
+    def _create(self, plane_input: dict[str, Any] | None) -> ConfigFlowResult:
+        options = {
+            CONF_UPDATE_INTERVAL: DEFAULT_UPDATE_INTERVAL,
+            CONF_INVERTER_KW: DEFAULT_INVERTER_KW,
+        }
+        subentries: list[ConfigSubentryData] = []
+        if plane_input is not None:
+            options[CONF_INVERTER_KW] = plane_input[CONF_INVERTER_KW]
+            name, plane = _split_plane(plane_input)
+            subentries.append(
+                ConfigSubentryData(
+                    data=plane, subentry_type=SUBENTRY_PLANE, title=name, unique_id=None
+                )
+            )
+        return self.async_create_entry(
+            title=self._title, data=self._data, options=options, subentries=subentries
+        )
+
+
+class PlaneSubentryFlow(ConfigSubentryFlow):
+    """Přidání a úprava FVE plochy."""
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        if user_input is not None:
+            name, plane = _split_plane(user_input)
+            return self.async_create_entry(title=name, data=plane)
+        count = sum(
+            1
+            for s in self._get_entry().subentries.values()
+            if s.subentry_type == SUBENTRY_PLANE
+        )
+        return self.async_show_form(
+            step_id="user", data_schema=_plane_schema({}, f"FVE {count + 1}")
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        subentry = self._get_reconfigure_subentry()
+        if user_input is not None:
+            name, plane = _split_plane(user_input)
+            return self.async_update_and_abort(
+                self._get_entry(), subentry, title=name, data=plane
+            )
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=_plane_schema(dict(subentry.data), subentry.title),
+        )
 
 
 class AladinOptionsFlow(OptionsFlow):
-    """Úprava nastavení (interval, FVE)."""
+    """Úprava nastavení (interval, společný střídač)."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         if user_input is not None:
-            self._opts = {**self.config_entry.options, **user_input}
-            if user_input[CONF_PV_ENABLED]:
-                return await self.async_step_pv()
-            return self.async_create_entry(data=self._opts)
+            return self.async_create_entry(data={**self.config_entry.options, **user_input})
 
         opts = self.config_entry.options
         schema = vol.Schema(
@@ -196,18 +243,7 @@ class AladinOptionsFlow(OptionsFlow):
                     CONF_UPDATE_INTERVAL,
                     default=opts.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL),
                 ): _num(MIN_UPDATE_INTERVAL, 360, 1, "min"),
-                vol.Required(
-                    CONF_PV_ENABLED, default=opts.get(CONF_PV_ENABLED, False)
-                ): bool,
+                **_inverter_field(opts.get(CONF_INVERTER_KW, DEFAULT_INVERTER_KW)),
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema)
-
-    async def async_step_pv(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        if user_input is not None:
-            return self.async_create_entry(data={**self._opts, **user_input})
-        return self.async_show_form(
-            step_id="pv", data_schema=_pv_schema(dict(self.config_entry.options))
-        )

@@ -26,12 +26,18 @@ MODEL_NAMES: Final = {
 
 # Volby (entry.options)
 CONF_UPDATE_INTERVAL: Final = "update_interval"
-CONF_PV_ENABLED: Final = "pv_enabled"
+CONF_INVERTER_KW: Final = "inverter_kw"  # společný střídač pro všechny plochy
+
+# Podzáznam (subentry) = jedna FVE plocha
+SUBENTRY_PLANE: Final = "plane"
+CONF_ADD_PLANE: Final = "add_plane"
+
+# Parametry plochy (subentry.data); ve verzi 1 byly v entry.options
+CONF_PV_ENABLED: Final = "pv_enabled"  # jen pro migraci z verze 1
 CONF_TILT: Final = "tilt"
 CONF_AZIMUTH: Final = "azimuth"
 CONF_KWP: Final = "kwp"
 CONF_LOSSES: Final = "losses"
-CONF_INVERTER_KW: Final = "inverter_kw"
 CONF_TEMP_COEFF: Final = "temp_coeff"
 
 DEFAULT_UPDATE_INTERVAL: Final = 30  # minut

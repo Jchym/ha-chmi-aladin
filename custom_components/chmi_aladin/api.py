@@ -71,14 +71,15 @@ class AladinError(Exception):
 
 
 @dataclass(frozen=True)
-class PvConfig:
-    """Parametry fotovoltaické plochy."""
+class PlaneConfig:
+    """Jedna fotovoltaická plocha (string / orientace)."""
 
+    plane_id: str
+    name: str
     tilt: float  # 0 = vodorovně, 90 = svisle
     azimuth: float  # kompas: 0 = S, 90 = V, 180 = J, 270 = Z
     kwp: float
     losses: float = 14.0  # % systémové ztráty
-    inverter_kw: float = 0.0  # 0 = bez omezení
     temp_coeff: float = -0.37  # %/°C
 
     @property
@@ -88,7 +89,7 @@ class PvConfig:
         return value - 360.0 if value > 180.0 else value
 
     def power(self, gti: float | None, temperature: float | None) -> float:
-        """Odhad průměrného AC výkonu [W] při ozáření panelu `gti` [W/m²]."""
+        """Odhad průměrného výkonu [W] (bez ořezu střídačem) při ozáření `gti` [W/m²]."""
         if not gti or gti <= 0:
             return 0.0
         power = self.kwp * gti  # kWp * (GTI / 1000 W/m²) * 1000 W/kW
@@ -96,9 +97,15 @@ class PvConfig:
             t_cell = temperature + gti / 800.0 * (NOCT - 20.0)
             power *= 1.0 + self.temp_coeff / 100.0 * (t_cell - 25.0)
         power *= 1.0 - self.losses / 100.0
-        if self.inverter_kw > 0:
-            power = min(power, self.inverter_kw * 1000.0)
         return max(power, 0.0)
+
+
+@dataclass(frozen=True)
+class PvSystem:
+    """Celá FVE: plochy a společný střídač."""
+
+    planes: tuple[PlaneConfig, ...]
+    inverter_kw: float = 0.0  # 0 = bez omezení
 
 
 @dataclass
@@ -111,8 +118,9 @@ class HourlyPoint:
 
     time: datetime  # UTC
     values: dict[str, Any]
-    gti: float | None = None
-    pv_power: float | None = None  # W průměr = Wh za hodinu
+    gti: dict[str, float | None] = field(default_factory=dict)  # plane_id -> W/m²
+    pv: dict[str, float] = field(default_factory=dict)  # plane_id -> W (po ořezu)
+    pv_total: float | None = None  # W po ořezu střídačem; None = bez FVE
 
     @property
     def start(self) -> datetime:
@@ -149,7 +157,11 @@ class ForecastData:
     current_time: datetime | None
     hourly: list[HourlyPoint] = field(default_factory=list)
     daily: list[DailyPoint] = field(default_factory=list)
-    pv: PvConfig | None = None
+    system: PvSystem | None = None
+
+    @property
+    def has_pv(self) -> bool:
+        return self.system is not None and bool(self.system.planes)
 
     def slot_at(self, moment: datetime) -> HourlyPoint | None:
         """Hodinový interval, do kterého spadá `moment` (start < moment <= end)."""
@@ -168,11 +180,25 @@ def _ts(value: Any) -> datetime | None:
     return datetime.fromtimestamp(int(value), tz=timezone.utc)
 
 
-def parse_response(payload: dict[str, Any], pv: PvConfig | None) -> ForecastData:
-    """Převede JSON (timeformat=unixtime) na ForecastData."""
+def _check(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise AladinError("Neočekávaná odpověď API")
     if payload.get("error"):
         raise AladinError(payload.get("reason", "Neznámá chyba API"))
+    return payload
 
+
+def parse_response(
+    payload: dict[str, Any],
+    system: PvSystem | None = None,
+    plane_gti: dict[str, dict[int, float | None]] | None = None,
+) -> ForecastData:
+    """Převede JSON (timeformat=unixtime) na ForecastData.
+
+    `plane_gti` je pro každou plochu mapování unix čas -> GTI.
+    """
+    _check(payload)
+    plane_gti = plane_gti or {}
     offset = timedelta(seconds=int(payload.get("utc_offset_seconds", 0)))
     current = dict(payload.get("current") or {})
     current_time = _ts(current.pop("time", None))
@@ -184,7 +210,7 @@ def parse_response(payload: dict[str, Any], pv: PvConfig | None) -> ForecastData
         elevation=payload.get("elevation"),
         current=current,
         current_time=current_time,
-        pv=pv,
+        system=system,
     )
 
     hourly = payload.get("hourly") or {}
@@ -192,10 +218,11 @@ def parse_response(payload: dict[str, Any], pv: PvConfig | None) -> ForecastData
     keys = [k for k in hourly if k != "time"]
     for idx, raw_time in enumerate(times):
         values = {k: hourly[k][idx] for k in keys}
-        gti = values.pop("global_tilted_irradiance", None)
-        point = HourlyPoint(time=_ts(raw_time), values=values, gti=gti)
-        if pv is not None:
-            point.pv_power = pv.power(gti, values.get("temperature_2m"))
+        if values.get("temperature_2m") is None:
+            continue  # konec horizontu modelu
+        point = HourlyPoint(time=_ts(raw_time), values=values)
+        if data.has_pv:
+            _compute_pv(point, system, plane_gti, int(raw_time))
         data.hourly.append(point)
 
     daily = payload.get("daily") or {}
@@ -203,17 +230,39 @@ def parse_response(payload: dict[str, Any], pv: PvConfig | None) -> ForecastData
     dkeys = [k for k in daily if k != "time"]
     for idx, raw_time in enumerate(dtimes):
         values = {k: daily[k][idx] for k in dkeys}
+        if values.get("temperature_2m_max") is None:
+            continue
         for key in ("sunrise", "sunset"):
             values[key] = _ts(values.get(key))
         utc_start = _ts(raw_time)
         data.daily.append(
             DailyPoint(day=(utc_start + offset).date(), time=utc_start, values=values)
         )
-
-    # Hodiny bez dat (konec horizontu modelu) vynecháme.
-    data.hourly = [p for p in data.hourly if p.get("temperature_2m") is not None]
-    data.daily = [d for d in data.daily if d.get("temperature_2m_max") is not None]
     return data
+
+
+def _compute_pv(
+    point: HourlyPoint,
+    system: PvSystem,
+    plane_gti: dict[str, dict[int, float | None]],
+    unix_time: int,
+) -> None:
+    """Spočítá výkon ploch a ořízne celkový výkon společným střídačem.
+
+    Při ořezu se výkon jednotlivých ploch poměrně sníží, aby jejich součet
+    odpovídal celku.
+    """
+    temperature = point.get("temperature_2m")
+    raw: dict[str, float] = {}
+    for plane in system.planes:
+        gti = plane_gti.get(plane.plane_id, {}).get(unix_time)
+        point.gti[plane.plane_id] = gti
+        raw[plane.plane_id] = plane.power(gti, temperature)
+    total = sum(raw.values())
+    limit = system.inverter_kw * 1000.0
+    scale = limit / total if limit > 0 and total > limit else 1.0
+    point.pv = {pid: value * scale for pid, value in raw.items()}
+    point.pv_total = total * scale
 
 
 class AladinClient:
@@ -225,41 +274,64 @@ class AladinClient:
         latitude: float,
         longitude: float,
         model: str,
-        pv: PvConfig | None = None,
+        system: PvSystem | None = None,
     ) -> None:
         self._session = session
         self.latitude = latitude
         self.longitude = longitude
         self.model = model
-        self.pv = pv
+        self.system = system
 
-    def build_params(self) -> dict[str, str]:
-        hourly = list(HOURLY_VARS)
-        params = {
+    def _base_params(self) -> dict[str, str]:
+        return {
             "latitude": f"{self.latitude:.5f}",
             "longitude": f"{self.longitude:.5f}",
             "models": self.model,
             "timezone": "auto",
             "timeformat": "unixtime",
             "forecast_days": str(FORECAST_DAYS),
+        }
+
+    def build_params(self) -> dict[str, str]:
+        """Parametry hlavního dotazu (počasí a horizontální ozáření)."""
+        return {
+            **self._base_params(),
             "current": ",".join(CURRENT_VARS),
+            "hourly": ",".join(HOURLY_VARS),
             "daily": ",".join(DAILY_VARS),
         }
-        if self.pv is not None:
-            hourly.append("global_tilted_irradiance")
-            params["tilt"] = f"{self.pv.tilt:g}"
-            params["azimuth"] = f"{self.pv.om_azimuth:g}"
-        params["hourly"] = ",".join(hourly)
-        return params
 
-    async def async_get_forecast(self) -> ForecastData:
+    def build_plane_params(self, plane: PlaneConfig) -> dict[str, str]:
+        """Parametry dotazu na ozáření nakloněné plochy."""
+        return {
+            **self._base_params(),
+            "hourly": "global_tilted_irradiance",
+            "tilt": f"{plane.tilt:g}",
+            "azimuth": f"{plane.om_azimuth:g}",
+        }
+
+    async def _fetch(self, params: dict[str, str]) -> dict[str, Any]:
         try:
             async with asyncio.timeout(30):
-                resp = await self._session.get(API_URL, params=self.build_params())
+                resp = await self._session.get(API_URL, params=params)
                 payload = await resp.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise AladinError(f"Chyba spojení s Open-Meteo: {err}") from err
         if resp.status != 200:
             reason = payload.get("reason") if isinstance(payload, dict) else None
             raise AladinError(f"HTTP {resp.status}: {reason or 'neznámá chyba'}")
-        return parse_response(payload, self.pv)
+        return _check(payload)
+
+    async def async_get_forecast(self) -> ForecastData:
+        planes = self.system.planes if self.system else ()
+        results = await asyncio.gather(
+            self._fetch(self.build_params()),
+            *(self._fetch(self.build_plane_params(p)) for p in planes),
+        )
+        plane_gti: dict[str, dict[int, float | None]] = {}
+        for plane, payload in zip(planes, results[1:]):
+            hourly = payload.get("hourly") or {}
+            plane_gti[plane.plane_id] = dict(
+                zip(hourly.get("time") or [], hourly.get("global_tilted_irradiance") or [])
+            )
+        return parse_response(results[0], self.system, plane_gti)

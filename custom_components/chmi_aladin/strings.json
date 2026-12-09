@@ -8,19 +8,20 @@
           "name": "Name",
           "location": "Location",
           "model": "Model",
-          "pv_enabled": "Estimate PV production"
+          "add_plane": "Set up PV (production forecast)"
         }
       },
-      "pv": {
-        "title": "PV plane",
-        "description": "One plane = one panel orientation. Add the integration again for more roofs.",
+      "plane": {
+        "title": "First PV plane",
+        "description": "A plane is a group of panels with the same tilt and orientation. Add more planes (e.g. east/west) later with the \"Add PV plane\" button on the integration.",
         "data": {
+          "name": "Plane name",
           "tilt": "Panel tilt (0° = horizontal, 90° = vertical)",
           "azimuth": "Azimuth (0° = north, 90° = east, 180° = south, 270° = west)",
-          "kwp": "Installed peak power",
+          "kwp": "Installed peak power of the plane",
           "losses": "System losses",
-          "inverter_kw": "Inverter max power (0 = no limit)",
-          "temp_coeff": "Panel power temperature coefficient"
+          "temp_coeff": "Panel power temperature coefficient",
+          "inverter_kw": "Inverter max power – shared by all planes (0 = no limit)"
         }
       }
     },
@@ -29,7 +30,43 @@
       "no_data": "The model returned no data for this location (is it inside the ALADIN domain?)."
     },
     "abort": {
-      "already_configured": "This location and plane is already configured."
+      "already_configured": "This location is already configured. Add more PV planes to the existing integration."
+    }
+  },
+  "config_subentries": {
+    "plane": {
+      "entry_type": "PV plane",
+      "initiate_flow": {
+        "user": "Add PV plane"
+      },
+      "step": {
+        "user": {
+          "title": "Add PV plane",
+          "description": "A plane is a group of panels with the same tilt and orientation.",
+          "data": {
+            "name": "Plane name",
+            "tilt": "Panel tilt (0° = horizontal, 90° = vertical)",
+            "azimuth": "Azimuth (0° = north, 90° = east, 180° = south, 270° = west)",
+            "kwp": "Installed peak power of the plane",
+            "losses": "System losses",
+            "temp_coeff": "Panel power temperature coefficient"
+          }
+        },
+        "reconfigure": {
+          "title": "Edit PV plane",
+          "data": {
+            "name": "Plane name",
+            "tilt": "Panel tilt (0° = horizontal, 90° = vertical)",
+            "azimuth": "Azimuth (0° = north, 90° = east, 180° = south, 270° = west)",
+            "kwp": "Installed peak power of the plane",
+            "losses": "System losses",
+            "temp_coeff": "Panel power temperature coefficient"
+          }
+        }
+      },
+      "abort": {
+        "reconfigure_successful": "The plane was updated."
+      }
     }
   },
   "options": {
@@ -38,18 +75,7 @@
         "title": "Settings",
         "data": {
           "update_interval": "Update interval",
-          "pv_enabled": "Estimate PV production"
-        }
-      },
-      "pv": {
-        "title": "PV plane",
-        "data": {
-          "tilt": "Panel tilt (0° = horizontal, 90° = vertical)",
-          "azimuth": "Azimuth (0° = north, 90° = east, 180° = south, 270° = west)",
-          "kwp": "Installed peak power",
-          "losses": "System losses",
-          "inverter_kw": "Inverter max power (0 = no limit)",
-          "temp_coeff": "Panel power temperature coefficient"
+          "inverter_kw": "Inverter max power – shared by all planes (0 = no limit)"
         }
       }
     }

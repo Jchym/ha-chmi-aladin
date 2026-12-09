@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 import logging
 
@@ -55,17 +56,15 @@ class AladinCoordinator(DataUpdateCoordinator[ForecastData]):
         """Hodinové intervaly, jejichž začátek spadá do místního dne `day`."""
         return [p for p in self.data.hourly if dt_util.as_local(p.start).date() == day]
 
-    def day_is_complete(self, day: date) -> bool:
-        """True, pokud předpověď pokrývá celý den (24 h, resp. 23/25 při změně času)."""
-        return len(self.slots_for_day(day)) >= 23
-
-    def remaining_today(self, attr: str, now: datetime | None = None) -> float | None:
-        """Zbývající součet veličiny (Wh) od teď do konce dne."""
+    def remaining_today(
+        self, getter: Callable[[HourlyPoint], float | None], now: datetime | None = None
+    ) -> float:
+        """Zbývající součet hodinové veličiny (Wh) od teď do konce dne."""
         now = now or dt_util.utcnow()
         today = dt_util.as_local(now).date()
         total = 0.0
         for point in self.slots_for_day(today):
-            value = getattr(point, attr) if attr in ("pv_power", "gti") else point.get(attr)
+            value = getter(point)
             if value is None:
                 continue
             if point.start >= now:

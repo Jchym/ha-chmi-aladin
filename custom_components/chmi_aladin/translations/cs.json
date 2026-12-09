@@ -8,19 +8,20 @@
           "name": "Název",
           "location": "Poloha",
           "model": "Model",
-          "pv_enabled": "Počítat odhad výroby fotovoltaiky"
+          "add_plane": "Nastavit fotovoltaiku (odhad výroby)"
         }
       },
-      "pv": {
-        "title": "Fotovoltaická plocha",
-        "description": "Jedna plocha = jedna orientace panelů. Pro více střech přidejte integraci vícekrát.",
+      "plane": {
+        "title": "První FVE plocha",
+        "description": "Plocha = skupina panelů se stejným sklonem a orientací. Další plochy (např. východ/západ) přidáte později tlačítkem „Přidat FVE plochu“ u integrace.",
         "data": {
+          "name": "Název plochy",
           "tilt": "Sklon panelů (0° = vodorovně, 90° = svisle)",
           "azimuth": "Azimut (0° = sever, 90° = východ, 180° = jih, 270° = západ)",
-          "kwp": "Instalovaný výkon",
+          "kwp": "Instalovaný výkon plochy",
           "losses": "Systémové ztráty",
-          "inverter_kw": "Maximální výkon střídače (0 = neomezovat)",
-          "temp_coeff": "Teplotní koeficient výkonu panelů"
+          "temp_coeff": "Teplotní koeficient výkonu panelů",
+          "inverter_kw": "Maximální výkon střídače – společný pro všechny plochy (0 = neomezovat)"
         }
       }
     },
@@ -29,7 +30,43 @@
       "no_data": "Model pro zadanou polohu nevrátil žádná data (je poloha v dosahu ALADINu?)."
     },
     "abort": {
-      "already_configured": "Tato poloha a plocha už je nastavena."
+      "already_configured": "Tato poloha už je nastavena. Další FVE plochy přidejte u stávající integrace."
+    }
+  },
+  "config_subentries": {
+    "plane": {
+      "entry_type": "FVE plocha",
+      "initiate_flow": {
+        "user": "Přidat FVE plochu"
+      },
+      "step": {
+        "user": {
+          "title": "Přidat FVE plochu",
+          "description": "Plocha = skupina panelů se stejným sklonem a orientací.",
+          "data": {
+            "name": "Název plochy",
+            "tilt": "Sklon panelů (0° = vodorovně, 90° = svisle)",
+            "azimuth": "Azimut (0° = sever, 90° = východ, 180° = jih, 270° = západ)",
+            "kwp": "Instalovaný výkon plochy",
+            "losses": "Systémové ztráty",
+            "temp_coeff": "Teplotní koeficient výkonu panelů"
+          }
+        },
+        "reconfigure": {
+          "title": "Upravit FVE plochu",
+          "data": {
+            "name": "Název plochy",
+            "tilt": "Sklon panelů (0° = vodorovně, 90° = svisle)",
+            "azimuth": "Azimut (0° = sever, 90° = východ, 180° = jih, 270° = západ)",
+            "kwp": "Instalovaný výkon plochy",
+            "losses": "Systémové ztráty",
+            "temp_coeff": "Teplotní koeficient výkonu panelů"
+          }
+        }
+      },
+      "abort": {
+        "reconfigure_successful": "Plocha byla upravena."
+      }
     }
   },
   "options": {
@@ -38,18 +75,7 @@
         "title": "Nastavení",
         "data": {
           "update_interval": "Interval aktualizace",
-          "pv_enabled": "Počítat odhad výroby fotovoltaiky"
-        }
-      },
-      "pv": {
-        "title": "Fotovoltaická plocha",
-        "data": {
-          "tilt": "Sklon panelů (0° = vodorovně, 90° = svisle)",
-          "azimuth": "Azimut (0° = sever, 90° = východ, 180° = jih, 270° = západ)",
-          "kwp": "Instalovaný výkon",
-          "losses": "Systémové ztráty",
-          "inverter_kw": "Maximální výkon střídače (0 = neomezovat)",
-          "temp_coeff": "Teplotní koeficient výkonu panelů"
+          "inverter_kw": "Maximální výkon střídače – společný pro všechny plochy (0 = neomezovat)"
         }
       }
     }
