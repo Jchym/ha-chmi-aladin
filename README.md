@@ -85,7 +85,13 @@ Zapnete ho v **Konfigurovat** výběrem senzoru skutečné výroby. Může to b�
 - dny, kdy se denní součet záření liší o víc než 20 %,
 - jednotlivé hodiny s hrubým nesouladem (pod 60 % nebo nad 160 %).
 
-Systematickou odchylku čidla (měří trvale víc nebo míň) integrace zjistí sama a vyrovná ji. Výsledek je v atributu `meteostanice` senzoru FVE kalibrace. Čidlo by nemělo být samo ve stínu. Pokud je, ranní nebo večerní hodiny se vyřadí a stín v té oblasti se naučí pomaleji.
+Systematickou odchylku čidla (měří trvale víc nebo míň) integrace zjistí sama a vyrovná ji. Počítá ji klouzavě z okolních ±15 dnů, protože u levných stanic, které záření přepočítávají z luxů, se odchylka mění s ročním obdobím (v zimě měří méně). Hodinově se filtruje jen při slunci nad 15°, kde jsou čidla spolehlivější.
+
+Pojistky:
+- Když nesouhlasí víc než 60 % dnů, stanice se nepoužije (`pouzito: false`).
+- Když nesouhlasí víc než 30 % hodin, použijí se jen denní součty (`hodinovy_filtr: false`).
+
+Výsledek je v atributu `meteostanice` senzoru FVE kalibrace. Čidlo by nemělo být samo ve stínu. Pokud je, ranní nebo večerní hodiny se vyřadí a stín v té oblasti se naučí pomaleji.
 
 **Senzory:**
 - **FVE přesnost předpovědi (30 dní):** poměr skutečnosti k předpovědi (100 % = přesně). V atributech je srovnání bez korekce a s korekcí za 7 a 30 dní.

@@ -45,6 +45,11 @@ MODEL_VERSION = 2  # 2 = ztráty odrazem na skle (IAM)
 STATION_DAY_TOLERANCE = 0.2  # ±20 % denního součtu (po odečtení systematické odchylky čidla)
 STATION_HOUR_RANGE = (0.6, 1.6)  # hrubý hodinový nesoulad
 STATION_MIN_GHI = 50.0  # W/m² – slabší hodiny se hodinově nefiltrují
+STATION_HOUR_MIN_ELEVATION = 15.0  # ° – při nízkém slunci čidla zkreslují, hodinově se nefiltruje
+STATION_BIAS_WINDOW_DAYS = 15  # ± dnů pro klouzavou odchylku čidla
+STATION_BIAS_MIN_DAYS = 7  # méně dnů v okně -> celková odchylka
+STATION_MAX_BAD_SHARE = 0.6  # víc vyřazených dnů -> stanice se nepoužije
+STATION_MAX_BAD_HOUR_SHARE = 0.3  # víc nesouhlasných hodin -> jen denní filtr
 
 # Ztráty odrazem na skle (model Martin & Ruiz 2001)
 IAM_AR = 0.16  # typické sklo bez antireflexní vrstvy
@@ -230,12 +235,32 @@ def _quantile(values: list[float], q: float) -> float:
     return ordered[lo] + (ordered[hi] - ordered[lo]) * (pos - lo)
 
 
+def _robust_bias(values: list[float], start: float | None = None) -> float | None:
+    """Medián poměrů dnů, které se předpovědi blíží.
+
+    Iterativně, aby dny s chybnou předpovědí (mlha, nečekaná oblačnost)
+    odhad nestáhly.
+    """
+    if not values:
+        return None
+    bias = start or _quantile(values, 0.5)
+    if not bias:
+        return None
+    for _ in range(5):
+        near = [r for r in values if abs(r / bias - 1) <= STATION_DAY_TOLERANCE]
+        if len(near) < 3:
+            break
+        bias = _quantile(near, 0.5)
+    return bias
+
+
 def station_mismatch(samples: list[Sample]) -> tuple[set[int], dict[str, Any] | None]:
     """Hodiny, kdy předpověď počasí nesouhlasila s meteostanicí.
 
     Porovnává se hlavně denní součet záření (odolné vůči krátkému zastínění
-    čidla), hodinově se vyřadí jen hrubé nesoulady. Systematická odchylka
-    čidla (medián denních poměrů) se nejdřív odečte.
+    čidla), hodinově se vyřadí jen hrubé nesoulady při vyšším slunci.
+    Systematická odchylka čidla se odečte; počítá se klouzavě z okolních
+    dnů, protože levná čidla (přepočet z luxů) mění odchylku s ročním obdobím.
     Vrací (množinu začátků vyřazených hodin, souhrn pro diagnostiku).
     """
     measured = [s for s in samples if s.ghi_meas is not None and s.ghi_fc is not None]
@@ -247,33 +272,66 @@ def station_mismatch(samples: list[Sample]) -> tuple[set[int], dict[str, Any] | 
     ratios: dict[int, float] = {}
     for day, group in days.items():
         fc = sum(s.ghi_fc for s in group)
-        if fc >= 300:  # Wh/m² – jinak den nemá vypovídací hodnotu
-            ratios[day] = sum(s.ghi_meas for s in group) / fc
+        meas = sum(s.ghi_meas for s in group)
+        if fc >= 300 and meas > 0:  # Wh/m² – jinak den nemá vypovídací hodnotu
+            ratios[day] = meas / fc
     if len(ratios) < 3:
         return set(), None
-    # Odchylka čidla: medián dní, které se předpovědi blíží (iterativně, aby
-    # zatažené dny s chybnou předpovědí odhad nestáhly dolů).
-    bias = _quantile(list(ratios.values()), 0.5) or 1.0
-    for _ in range(5):
-        near = [r for r in ratios.values() if abs(r / bias - 1) <= STATION_DAY_TOLERANCE]
-        if len(near) < 3:
-            break
-        bias = _quantile(near, 0.5) or bias
-    bad_days = {d for d, r in ratios.items() if abs(r / bias - 1) > STATION_DAY_TOLERANCE}
-    excluded: set[int] = set()
-    for s in measured:
-        if s.start // 86400 in bad_days:
-            excluded.add(s.start)
-        elif s.ghi_fc >= STATION_MIN_GHI:
-            ratio = s.ghi_meas / s.ghi_fc / bias
-            if not STATION_HOUR_RANGE[0] <= ratio <= STATION_HOUR_RANGE[1]:
-                excluded.add(s.start)
-    return excluded, {
-        "odchylka_cidla": round(bias, 3),
+
+    global_bias = _robust_bias(list(ratios.values())) or 1.0
+    bias: dict[int, float] = {}
+    for day in ratios:
+        window = [
+            r for d, r in ratios.items() if abs(d - day) <= STATION_BIAS_WINDOW_DAYS
+        ]
+        local = (
+            _robust_bias(window)
+            if len(window) >= STATION_BIAS_MIN_DAYS
+            else None
+        )
+        bias[day] = local or global_bias
+
+    bad_days = {
+        d for d, r in ratios.items() if abs(r / bias[d] - 1) > STATION_DAY_TOLERANCE
+    }
+    latest = bias[max(bias)]
+    summary: dict[str, Any] = {
+        "pouzito": True,
+        "odchylka_cidla": round(latest, 3),
+        "odchylka_rozsah": [round(min(bias.values()), 3), round(max(bias.values()), 3)],
         "dnu_porovnano": len(ratios),
         "dnu_vyrazeno": len(bad_days),
-        "hodin_vyrazeno": len(excluded),
     }
+    if len(bad_days) > STATION_MAX_BAD_SHARE * len(ratios):
+        # Nesoulad je tak častý, že vina bude spíš na čidle než na předpovědi.
+        summary["pouzito"] = False
+        summary["duvod"] = "čidlo nesouhlasí s předpovědí ve většině dnů – stanice se nepoužívá"
+        summary["hodin_vyrazeno"] = 0
+        return set(), summary
+
+    excluded = {s.start for s in measured if s.start // 86400 in bad_days}
+    checked = 0
+    hourly: set[int] = set()
+    for s in measured:
+        day = s.start // 86400
+        if (
+            day not in bad_days
+            and day in bias
+            and s.sun_el >= STATION_HOUR_MIN_ELEVATION
+            and s.ghi_fc >= STATION_MIN_GHI
+        ):
+            checked += 1
+            ratio = s.ghi_meas / s.ghi_fc / bias[day]
+            if not STATION_HOUR_RANGE[0] <= ratio <= STATION_HOUR_RANGE[1]:
+                hourly.add(s.start)
+    if checked and len(hourly) > STATION_MAX_BAD_HOUR_SHARE * checked:
+        # Hodinová data čidla jsou příliš rozházená – použijí se jen denní součty.
+        summary["hodinovy_filtr"] = False
+    else:
+        summary["hodinovy_filtr"] = True
+        excluded |= hourly
+    summary["hodin_vyrazeno"] = len(excluded)
+    return excluded, summary
 
 
 def usable(
