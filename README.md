@@ -140,7 +140,7 @@ Postup:
 2. Nastavení → Dashboardy → Přidat dashboard → Nový od začátku.
 3. Otevřete ho, klikněte na tužku → ⋮ → Editor kódu, vložte obsah souboru a uložte.
 
-Volitelně je k dispozici graf hodinové předpovědi dnes a zítra se skutečnou výrobou: [`dashboard/apexcharts_card.yaml`](dashboard/apexcharts_card.yaml). Potřebuje kartu [ApexCharts](https://github.com/RomRider/apexcharts-card) z HACS.
+Volitelně je k dispozici graf hodinové předpovědi (12 h zpět a 24 h dopředu) se skutečným výkonem: [`dashboard/plotly_card.yaml`](dashboard/plotly_card.yaml). Potřebuje kartu [Plotly Graph Card](https://github.com/dbuezas/lovelace-plotly-graph-card) z HACS.
 
 ## Jak se počítá výroba
 

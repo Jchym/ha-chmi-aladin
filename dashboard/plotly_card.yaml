@@ -1,0 +1,79 @@
+# Volitelný graf: hodinová předpověď výroby (12 h zpět + 24 h dopředu)
+# a skutečný výkon.
+# Vyžaduje kartu Plotly Graph Card z HACS: HACS → hledat „Plotly Graph Card“.
+# Vložení: na dashboardu Upravit → Přidat kartu → Ruční (YAML) → vložit.
+# Značky LOKALITA a SKUTECNA_VYROBA nahraďte stejně jako v chmi_aladin.yaml.
+type: custom:plotly-graph
+title: Předpověď výroby FVE
+hours_to_show: 36
+time_offset: 24h
+refresh_interval: 300
+defaults:
+  entity:
+    unit_of_measurement: W
+    yaxis: "y"
+entities:
+  # Hodinové sloupce předpovědi (Wh za hodinu = průměrný výkon ve W),
+  # vykreslené uprostřed hodiny.
+  - entity: ""
+    name: Předpověď
+    type: bar
+    width: 2880000
+    marker:
+      color: "#ffa600"
+    x: >-
+      $ex [...(hass.states['sensor.LOKALITA_fve_vyroba_dnes']?.attributes.hourly || []),
+      ...(hass.states['sensor.LOKALITA_fve_vyroba_zitra']?.attributes.hourly || [])]
+      .map((h) => new Date(new Date(h.period_start).getTime() + 1800000))
+    "y": >-
+      $ex [...(hass.states['sensor.LOKALITA_fve_vyroba_dnes']?.attributes.hourly || []),
+      ...(hass.states['sensor.LOKALITA_fve_vyroba_zitra']?.attributes.hourly || [])]
+      .map((h) => h.pv_wh)
+  - entity: ""
+    name: Bez korekce
+    mode: lines
+    line:
+      color: "#9e9e9e"
+      width: 1
+      dash: dot
+      shape: hvh
+    x: >-
+      $ex [...(hass.states['sensor.LOKALITA_fve_vyroba_dnes']?.attributes.hourly || []),
+      ...(hass.states['sensor.LOKALITA_fve_vyroba_zitra']?.attributes.hourly || [])]
+      .map((h) => new Date(new Date(h.period_start).getTime() + 1800000))
+    "y": >-
+      $ex [...(hass.states['sensor.LOKALITA_fve_vyroba_dnes']?.attributes.hourly || []),
+      ...(hass.states['sensor.LOKALITA_fve_vyroba_zitra']?.attributes.hourly || [])]
+      .map((h) => h.pv_wh_raw)
+  # Skutečný výkon z historie HA.
+  - entity: sensor.SKUTECNA_VYROBA
+    name: Skutečnost
+    line:
+      color: "#43a047"
+      width: 2
+  # Svislá čára „teď“.
+  - entity: ""
+    name: Teď
+    showlegend: false
+    yaxis: y9
+    mode: lines
+    line:
+      color: "#888888"
+      width: 1
+      dash: dash
+    x: $ex [new Date(), new Date()]
+    "y": [0, 1]
+layout:
+  height: 320
+  bargap: 0
+  legend:
+    orientation: h
+    y: -0.15
+  yaxis:
+    rangemode: tozero
+    title:
+      text: W
+  yaxis9:
+    visible: false
+    fixedrange: true
+    range: [0, 1]
