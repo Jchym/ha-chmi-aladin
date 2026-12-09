@@ -1,0 +1,92 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "ČHMÚ Aladin – počasí a osvit",
+        "description": "Předpověď z modelu ALADIN Českého hydrometeorologického ústavu (přes Open-Meteo). Pokrývá 3 dny.",
+        "data": {
+          "name": "Název",
+          "location": "Poloha",
+          "model": "Model",
+          "pv_enabled": "Počítat odhad výroby fotovoltaiky"
+        }
+      },
+      "pv": {
+        "title": "Fotovoltaická plocha",
+        "description": "Jedna plocha = jedna orientace panelů. Pro více střech přidejte integraci vícekrát.",
+        "data": {
+          "tilt": "Sklon panelů (0° = vodorovně, 90° = svisle)",
+          "azimuth": "Azimut (0° = sever, 90° = východ, 180° = jih, 270° = západ)",
+          "kwp": "Instalovaný výkon",
+          "losses": "Systémové ztráty",
+          "inverter_kw": "Maximální výkon střídače (0 = neomezovat)",
+          "temp_coeff": "Teplotní koeficient výkonu panelů"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Nepodařilo se načíst data z Open-Meteo.",
+      "no_data": "Model pro zadanou polohu nevrátil žádná data (je poloha v dosahu ALADINu?)."
+    },
+    "abort": {
+      "already_configured": "Tato poloha a plocha už je nastavena."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Nastavení",
+        "data": {
+          "update_interval": "Interval aktualizace",
+          "pv_enabled": "Počítat odhad výroby fotovoltaiky"
+        }
+      },
+      "pv": {
+        "title": "Fotovoltaická plocha",
+        "data": {
+          "tilt": "Sklon panelů (0° = vodorovně, 90° = svisle)",
+          "azimuth": "Azimut (0° = sever, 90° = východ, 180° = jih, 270° = západ)",
+          "kwp": "Instalovaný výkon",
+          "losses": "Systémové ztráty",
+          "inverter_kw": "Maximální výkon střídače (0 = neomezovat)",
+          "temp_coeff": "Teplotní koeficient výkonu panelů"
+        }
+      }
+    }
+  },
+  "selector": {
+    "model": {
+      "options": {
+        "chmi_aladin_seamless": "ALADIN Seamless (1 km ČR, jinak 2,3 km)",
+        "chmi_aladin_cz_1km": "ALADIN CZ 1 km",
+        "chmi_aladin_central_europe_2km": "ALADIN Střední Evropa 2,3 km"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "ghi_now": { "name": "Globální ozáření" },
+      "ghi_next_hour": { "name": "Globální ozáření příští hodinu" },
+      "dni_now": { "name": "Přímé normálové ozáření" },
+      "dhi_now": { "name": "Difuzní ozáření" },
+      "gti_now": { "name": "Ozáření panelů" },
+      "radiation_today": { "name": "Osvit dnes" },
+      "radiation_remaining_today": { "name": "Osvit zbývá dnes" },
+      "radiation_tomorrow": { "name": "Osvit zítra" },
+      "radiation_day_2": { "name": "Osvit pozítří" },
+      "sunshine_today": { "name": "Sluneční svit dnes" },
+      "sunshine_tomorrow": { "name": "Sluneční svit zítra" },
+      "cloud_cover": { "name": "Oblačnost" },
+      "pv_power_now": { "name": "FVE výkon nyní" },
+      "pv_power_next_hour": { "name": "FVE výkon příští hodinu" },
+      "pv_energy_today": { "name": "FVE výroba dnes" },
+      "pv_energy_remaining_today": { "name": "FVE výroba zbývá dnes" },
+      "pv_energy_tomorrow": { "name": "FVE výroba zítra" },
+      "pv_energy_day_2": { "name": "FVE výroba pozítří" },
+      "pv_peak_power_today": { "name": "FVE špička dnes" },
+      "pv_peak_time_today": { "name": "FVE čas špičky dnes" },
+      "pv_peak_power_tomorrow": { "name": "FVE špička zítra" },
+      "pv_peak_time_tomorrow": { "name": "FVE čas špičky zítra" }
+    }
+  }
+}

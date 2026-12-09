@@ -1,0 +1,92 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "CHMI Aladin – weather and solar",
+        "description": "Forecast from the ALADIN model of the Czech Hydrometeorological Institute (via Open-Meteo). Covers 3 days.",
+        "data": {
+          "name": "Name",
+          "location": "Location",
+          "model": "Model",
+          "pv_enabled": "Estimate PV production"
+        }
+      },
+      "pv": {
+        "title": "PV plane",
+        "description": "One plane = one panel orientation. Add the integration again for more roofs.",
+        "data": {
+          "tilt": "Panel tilt (0° = horizontal, 90° = vertical)",
+          "azimuth": "Azimuth (0° = north, 90° = east, 180° = south, 270° = west)",
+          "kwp": "Installed peak power",
+          "losses": "System losses",
+          "inverter_kw": "Inverter max power (0 = no limit)",
+          "temp_coeff": "Panel power temperature coefficient"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to fetch data from Open-Meteo.",
+      "no_data": "The model returned no data for this location (is it inside the ALADIN domain?)."
+    },
+    "abort": {
+      "already_configured": "This location and plane is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Settings",
+        "data": {
+          "update_interval": "Update interval",
+          "pv_enabled": "Estimate PV production"
+        }
+      },
+      "pv": {
+        "title": "PV plane",
+        "data": {
+          "tilt": "Panel tilt (0° = horizontal, 90° = vertical)",
+          "azimuth": "Azimuth (0° = north, 90° = east, 180° = south, 270° = west)",
+          "kwp": "Installed peak power",
+          "losses": "System losses",
+          "inverter_kw": "Inverter max power (0 = no limit)",
+          "temp_coeff": "Panel power temperature coefficient"
+        }
+      }
+    }
+  },
+  "selector": {
+    "model": {
+      "options": {
+        "chmi_aladin_seamless": "ALADIN Seamless (1 km CZ, else 2.3 km)",
+        "chmi_aladin_cz_1km": "ALADIN CZ 1 km",
+        "chmi_aladin_central_europe_2km": "ALADIN Central Europe 2.3 km"
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "ghi_now": { "name": "Global irradiance" },
+      "ghi_next_hour": { "name": "Global irradiance next hour" },
+      "dni_now": { "name": "Direct normal irradiance" },
+      "dhi_now": { "name": "Diffuse irradiance" },
+      "gti_now": { "name": "Panel irradiance" },
+      "radiation_today": { "name": "Solar radiation today" },
+      "radiation_remaining_today": { "name": "Solar radiation remaining today" },
+      "radiation_tomorrow": { "name": "Solar radiation tomorrow" },
+      "radiation_day_2": { "name": "Solar radiation day after tomorrow" },
+      "sunshine_today": { "name": "Sunshine today" },
+      "sunshine_tomorrow": { "name": "Sunshine tomorrow" },
+      "cloud_cover": { "name": "Cloud cover" },
+      "pv_power_now": { "name": "PV power now" },
+      "pv_power_next_hour": { "name": "PV power next hour" },
+      "pv_energy_today": { "name": "PV energy today" },
+      "pv_energy_remaining_today": { "name": "PV energy remaining today" },
+      "pv_energy_tomorrow": { "name": "PV energy tomorrow" },
+      "pv_energy_day_2": { "name": "PV energy day after tomorrow" },
+      "pv_peak_power_today": { "name": "PV peak power today" },
+      "pv_peak_time_today": { "name": "PV peak time today" },
+      "pv_peak_power_tomorrow": { "name": "PV peak power tomorrow" },
+      "pv_peak_time_tomorrow": { "name": "PV peak time tomorrow" }
+    }
+  }
+}
