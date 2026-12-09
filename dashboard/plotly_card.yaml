@@ -70,6 +70,11 @@ layout:
     orientation: h
     y: -0.15
   yaxis:
+    # Karta jinak přizpůsobí osu viditelným datům (nezačínala by od nuly).
+    autorange: true
+    autorangeoptions:
+      include: 0
+      minallowed: 0
     rangemode: tozero
     title:
       text: W
