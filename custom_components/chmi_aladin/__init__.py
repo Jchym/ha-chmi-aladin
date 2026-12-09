@@ -43,7 +43,7 @@ from .coordinator import AladinConfigEntry, AladinCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.WEATHER]
+PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SENSOR, Platform.WEATHER]
 PLANE_KEYS = (CONF_TILT, CONF_AZIMUTH, CONF_KWP, CONF_LOSSES, CONF_TEMP_COEFF)
 
 
@@ -123,6 +123,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: AladinConfigEntry) -> bo
         )
         entry.async_on_unload(
             async_track_time_change(hass, _async_learn, hour=1, minute=20, second=0)
+        )
+
+        async def _async_snow(_now: datetime | None = None) -> None:
+            if coordinator.data and await learner.async_check_snow(coordinator.data):
+                await coordinator.async_request_refresh()
+
+        # Hodinové statistiky jsou hotové pár minut po celé hodině.
+        entry.async_on_unload(
+            async_track_time_change(hass, _async_snow, minute=15, second=0)
         )
     # Změna voleb i přidání/úprava/odebrání plochy -> znovu načíst.
     entry.async_on_unload(entry.add_update_listener(_async_reload))

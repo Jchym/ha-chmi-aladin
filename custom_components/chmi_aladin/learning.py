@@ -39,7 +39,7 @@ K_LIMITS = (0.2, 1.5)
 S_LIMITS = (0.0, 1.2)
 
 # Verze výpočtu surové předpovědi – při změně se uložené vzorky zahodí a učí se znovu.
-MODEL_VERSION = 2  # 2 = ztráty odrazem na skle (IAM)
+MODEL_VERSION = 3  # 2 = ztráty odrazem na skle (IAM), 3 = sníh na panelech
 
 # Meteostanice: filtr hodin/dní, kdy předpověď počasí nesouhlasila se skutečností
 STATION_DAY_TOLERANCE = 0.2  # ±20 % denního součtu (po odečtení systematické odchylky čidla)
@@ -54,6 +54,14 @@ STATION_MAX_BAD_HOUR_SHARE = 0.3  # víc nesouhlasných hodin -> jen denní filt
 # Ztráty odrazem na skle (model Martin & Ruiz 2001)
 IAM_AR = 0.16  # typické sklo bez antireflexní vrstvy
 IAM_DIFFUSE = 0.95  # průměrná propustnost pro rozptýlené a odražené světlo
+
+# Sníh na panelech (zjednodušený model Marion et al. 2013, NREL)
+SNOW_COVER_CM = 1.0  # cm čerstvého sněhu, který panely zakryje
+SNOW_MAX_TEMP = 2.0  # °C – při vyšší teplotě srážky na panelech neleží
+SNOW_RESET_HOURS = 6  # hodin bez sněžení -> nedokončené sněžení se zapomene
+SNOW_SLIDE = 0.197  # podíl panelu, který za hodinu sjede (· sin sklonu)
+SNOW_SLIDE_M = -80.0  # W/m²/°C – sjíždí, když T_vzduchu > GTI / m
+SNOW_LEARN_MAX = 0.05  # hodiny s větším pokrytím se neučí
 
 
 # ---- poloha slunce --------------------------------------------------------
@@ -143,6 +151,92 @@ def optical(f_beam: float, cos_aoi: float) -> tuple[float, float]:
     return total, (beam / total if total > 0 else 0.0)
 
 
+# ---- sníh na panelech -----------------------------------------------------
+
+
+@dataclass
+class PanelSnow:
+    """Stav sněhu na jedné ploše (pokrytí 0–1)."""
+
+    tilt: float
+    coverage: float = 0.0
+    fresh_cm: float = 0.0  # čerstvý sníh od posledního zakrytí
+    dry_hours: int = 0  # hodin bez sněžení
+
+    def add_snowfall(self, snowfall_cm: float | None, temperature: float | None) -> None:
+        """Započte sněžení za hodinu; dost čerstvého sněhu panel zakryje."""
+        if snowfall_cm and snowfall_cm > 0 and (
+            temperature is None or temperature <= SNOW_MAX_TEMP
+        ):
+            self.fresh_cm += snowfall_cm
+            self.dry_hours = 0
+            if self.fresh_cm >= SNOW_COVER_CM:
+                self.coverage = 1.0
+                self.fresh_cm = 0.0
+        else:
+            self.dry_hours += 1
+            if self.dry_hours >= SNOW_RESET_HOURS:
+                self.fresh_cm = 0.0
+
+    def slide(self, temperature: float | None, gti: float | None) -> None:
+        """Sjíždění sněhu za hodinu (teplo nebo slunce, které panel ohřeje)."""
+        if self.coverage <= 0 or temperature is None:
+            return
+        if temperature > (gti or 0.0) / SNOW_SLIDE_M:
+            rate = SNOW_SLIDE * math.sin(math.radians(max(self.tilt, 0.0)))
+            self.coverage = max(0.0, self.coverage - max(rate, 0.02))
+
+
+SNOW_CHECK_MIN_WH = 150.0  # Wh – menší očekávaná výroba se neposuzuje
+SNOW_CLEAR_RATIO = 0.6  # výroba aspoň 60 % očekávané -> panely jsou čisté
+SNOW_COVERED_RATIO = 0.15  # výroba pod 15 % při jasnu po sněžení -> sníh leží
+SNOW_OVERRIDE_HOURS = 72  # jak dlouho platí oprava podle výroby
+
+
+def snow_check(
+    points: list[Any],
+    actual: dict[int, float],
+    soc: dict[int, float],
+    soc_full: float | None,
+    require_soc: bool,
+    override: tuple[int, float] | None,
+    now_ts: int,
+) -> tuple[int, float] | None:
+    """Opraví stav sněhu podle skutečné výroby za poslední hodiny.
+
+    `points` jsou hodinové body předpovědi (atributy start, pv_nosnow_total,
+    snow_total, f_beam, get("snowfall")), `actual` výroba Wh po hodinách.
+    Vrací novou opravu (unix začátek hodiny, pokrytí) nebo tu původní.
+    """
+    if override and override[0] < now_ts - SNOW_OVERRIDE_HOURS * 3600:
+        override = None
+    by_start = {int(p.start.timestamp()): p for p in points}
+    for key in sorted(actual):
+        point = by_start.get(key)
+        if point is None or not point.pv_nosnow_total:
+            continue
+        expected = point.pv_nosnow_total
+        if expected < SNOW_CHECK_MIN_WH:
+            continue
+        level = soc.get(key)
+        if require_soc and level is None:
+            continue
+        if soc_full is not None and level is not None and level >= soc_full:
+            continue  # plná baterie – nízká výroba nic neříká
+        ratio = actual[key] / expected
+        if point.snow_total >= 0.5 and ratio >= SNOW_CLEAR_RATIO:
+            override = (key, 0.0)
+        elif point.snow_total < 0.5 and ratio <= SNOW_COVERED_RATIO and point.f_beam >= 0.4:
+            recent = sum(
+                p.get("snowfall") or 0.0
+                for t, p in by_start.items()
+                if key - 72 * 3600 < t <= key
+            )
+            if recent >= SNOW_COVER_CM:
+                override = (key, 1.0)
+    return override
+
+
 # ---- model ----------------------------------------------------------------
 
 
@@ -162,6 +256,8 @@ class ShadingModel:
     samples: int = 0
     clear_samples: int = 0
     station: dict[str, Any] | None = None  # souhrn filtru meteostanice
+    no_soc: int = 0  # hodin vyřazených kvůli chybějícímu SOC
+    snow: int = 0  # hodin vyřazených kvůli sněhu na panelech
 
     def factor(self, sun_az: float, sun_el: float, f_beam: float) -> float:
         s = self.shade.get(bin_of(sun_az, sun_el), 1.0)
@@ -173,6 +269,8 @@ class ShadingModel:
             "samples": self.samples,
             "clear_samples": self.clear_samples,
             "station": self.station,
+            "no_soc": self.no_soc,
+            "snow": self.snow,
             "bins": [[az, el, s, self.counts.get((az, el), 0)] for (az, el), s in self.shade.items()],
         }
 
@@ -183,6 +281,8 @@ class ShadingModel:
             samples=int(data.get("samples", 0)),
             clear_samples=int(data.get("clear_samples", 0)),
             station=data.get("station"),
+            no_soc=int(data.get("no_soc", 0)),
+            snow=int(data.get("snow", 0)),
         )
         for az, el, s, n in data.get("bins", []):
             model.shade[(int(az), int(el))] = float(s)
@@ -203,6 +303,7 @@ class Sample:
     soc_max: float | None = None
     ghi_fc: float | None = None  # předpověď globálního záření (W/m²) z modelu
     ghi_meas: float | None = None  # změřené záření z meteostanice (W/m²)
+    snow: float = 0.0  # odhad pokrytí panelů sněhem (0–1, vážený výkonem)
 
     def to_list(self) -> list[Any]:
         def r(value: float | None, nd: int = 1) -> float | None:
@@ -218,6 +319,7 @@ class Sample:
             r(self.soc_max),
             r(self.ghi_fc),
             r(self.ghi_meas),
+            round(self.snow, 2),
         ]
 
     @classmethod
@@ -339,12 +441,21 @@ def usable(
     soc_full: float | None,
     clip_wh: float | None,
     excluded: set[int] | None = None,
+    require_soc: bool = False,
 ) -> bool:
-    """Lze hodinu použít k učení?"""
+    """Lze hodinu použít k učení?
+
+    `require_soc`: je nastavený senzor SOC – hodina bez jeho údaje (typicky
+    před začátkem jeho historie) se neučí, protože nelze vyloučit plnou baterii.
+    """
     if sample.sun_el < MIN_ELEVATION or sample.raw_wh < MIN_RAW_WH:
         return False
+    if sample.snow > SNOW_LEARN_MAX:
+        return False  # sníh na panelech
     if excluded and sample.start in excluded:
         return False  # předpověď počasí nesouhlasila s meteostanicí
+    if require_soc and sample.soc_max is None:
+        return False  # neznámý stav baterie
     if soc_full is not None and sample.soc_max is not None and sample.soc_max >= soc_full:
         return False  # plná baterie -> výkon mohl být omezen
     if clip_wh and sample.raw_wh >= 0.95 * clip_wh:
@@ -356,11 +467,18 @@ def fit(
     samples: list[Sample],
     soc_full: float | None = None,
     clip_wh: float | None = None,
+    require_soc: bool = False,
 ) -> ShadingModel:
     """Naučí kalibraci `k` a mapu stínění ze vzorků."""
     excluded, station = station_mismatch(samples)
-    good = [s for s in samples if usable(s, soc_full, clip_wh, excluded)]
+    good = [s for s in samples if usable(s, soc_full, clip_wh, excluded, require_soc)]
     model = ShadingModel(samples=len(good), station=station)
+    daylight = [s for s in samples if s.sun_el >= MIN_ELEVATION and s.raw_wh >= MIN_RAW_WH]
+    model.snow = sum(1 for s in daylight if s.snow > SNOW_LEARN_MAX)
+    if require_soc:
+        model.no_soc = sum(
+            1 for s in daylight if s.soc_max is None and s.snow <= SNOW_LEARN_MAX
+        )
     if len(good) < 10:
         return model
 
@@ -403,12 +521,13 @@ def accuracy(
     since: int,
     soc_full: float | None,
     clip_wh: float | None,
+    require_soc: bool = False,
 ) -> dict[str, Any] | None:
     """Poměr skutečnost / předpověď (surová i korigovaná) za období od `since`."""
     rows = [
         s
         for s in samples
-        if s.start >= since and usable(s, soc_full, clip_wh)
+        if s.start >= since and usable(s, soc_full, clip_wh, None, require_soc)
     ]
     if not rows:
         return None

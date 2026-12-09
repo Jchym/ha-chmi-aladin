@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .api import AladinClient, AladinError
+from .api import AladinClient, AladinError, ForecastData
 from .const import (
     CONF_ACTUAL_SENSOR,
     CONF_RADIATION_SENSOR,
@@ -23,7 +23,7 @@ from .const import (
     DOMAIN,
     LEARN_DAYS,
 )
-from .learning import MODEL_VERSION, Sample, ShadingModel, accuracy, fit
+from .learning import MODEL_VERSION, Sample, ShadingModel, accuracy, fit, snow_check
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,6 +48,7 @@ class AladinLearner:
         self.actual_sensor: str = options[CONF_ACTUAL_SENSOR]
         self.soc_sensor: str | None = options.get(CONF_SOC_SENSOR) or None
         self.radiation_sensor: str | None = options.get(CONF_RADIATION_SENSOR) or None
+        self.require_soc: bool = self.soc_sensor is not None
         self.soc_full: float = float(options.get(CONF_SOC_FULL, DEFAULT_SOC_FULL))
         system = client.system
         self.clip_wh: float | None = (
@@ -102,6 +103,31 @@ class AladinLearner:
             }
         )
 
+    # ---- sníh podle skutečné výroby ---------------------------------------
+
+    async def async_check_snow(self, data: ForecastData) -> bool:
+        """Porovná poslední hodiny výroby s předpovědí a opraví stav sněhu.
+
+        Vrací True, pokud se oprava změnila (je třeba přepočítat předpověď).
+        """
+        now = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+        start = now - timedelta(hours=4)
+        try:
+            actual = await self._async_actual_by_hour(start, now)
+            soc = await self._async_soc_by_hour(start, now) if self.soc_sensor else {}
+        except (ValueError, KeyError) as err:
+            _LOGGER.debug("Kontrola sněhu: %s", err)
+            return False
+        new = snow_check(
+            data.hourly, actual, soc, self.soc_full, self.require_soc,
+            self.client.snow_override, int(now.timestamp()),
+        )
+        if new == self.client.snow_override:
+            return False
+        _LOGGER.info("Sníh na panelech podle výroby: %s", new)
+        self.client.snow_override = new
+        return True
+
     # ---- učení -----------------------------------------------------------
 
     async def async_learn(self) -> bool:
@@ -123,7 +149,9 @@ class AladinLearner:
 
         cutoff = int(oldest.timestamp())
         self.samples = {t: s for t, s in self.samples.items() if t >= cutoff}
-        self.model = fit(list(self.samples.values()), self.soc_full, self.clip_wh)
+        self.model = fit(
+            list(self.samples.values()), self.soc_full, self.clip_wh, self.require_soc
+        )
         self.last_learned = dt_util.utcnow()
         self.last_error = None
         self._update_accuracy()
@@ -139,10 +167,12 @@ class AladinLearner:
         self.acc_7 = accuracy(
             list(self.samples.values()), self.model,
             int((now - timedelta(days=7)).timestamp()), self.soc_full, self.clip_wh,
+            self.require_soc,
         )
         self.acc_30 = accuracy(
             list(self.samples.values()), self.model,
             int((now - timedelta(days=30)).timestamp()), self.soc_full, self.clip_wh,
+            self.require_soc,
         )
 
     async def _async_collect(self, start: datetime, end: datetime) -> None:
@@ -159,7 +189,7 @@ class AladinLearner:
         )
 
         history = await self.client.async_get_history(
-            dt_util.as_local(first).date() - timedelta(days=1),
+            dt_util.as_local(first).date() - timedelta(days=3),
             dt_util.as_local(end).date(),
         )
         added = 0
@@ -178,6 +208,7 @@ class AladinLearner:
                 soc_max=soc.get(key),
                 ghi_fc=point.get("shortwave_radiation"),
                 ghi_meas=ghi_meas.get(key),
+                snow=point.snow_total,
             )
             added += 1
         _LOGGER.debug("Učení FVE: přidáno %d hodin od %s", added, first)

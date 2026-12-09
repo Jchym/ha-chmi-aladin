@@ -13,6 +13,7 @@ Vlastní integrace pro Home Assistant. Stahuje předpověď z numerického model
 - **Odhad výroby FVE** (volitelně, libovolný počet ploch / stringů):
   - **celkem** za všechny plochy: výkon nyní a za hodinu, výroba dnes, zbývá dnes, zítra a pozítří, špička výkonu a její čas,
   - **pro každou plochu** zvlášť (vlastní zařízení): ozáření panelů, výkon a výroba.
+- **Sníh na panelech**: odhad ze sněžení a teploty, který snižuje předpověď výroby, a binární senzor `Sníh na panelech` s předpokládaným časem očištění.
 - **Samoučení** (volitelně): integrace porovnává předpověď se skutečnou výrobou a naučí se kalibraci a **stínění** (stromy, komíny, sousední budovy).
 - **Napojení na Energy dashboard** jako předpověď solární výroby (Nastavení → Panely → Energie → Solární panely → Předpověď výroby).
 
@@ -67,7 +68,7 @@ Zapnete ho v **Konfigurovat** výběrem senzoru skutečné výroby. Může to b�
 | Volba | Význam |
 |---|---|
 | Senzor skutečné výroby | zapne učení (celá FVE dohromady) |
-| Senzor stavu baterie (SOC) | volitelné; hodiny s plnou baterií se neučí, střídač v nich mohl omezit výkon |
+| Senzor stavu baterie (SOC) | volitelné; hodiny s plnou baterií se neučí, střídač v nich mohl omezit výkon. Hodiny, pro které senzor nemá historii, se také neučí (nedá se vyloučit plná baterie) |
 | Senzor slunečního záření (W/m²) | volitelné; meteostanice zpřesní učení, viz níže |
 | Hranice plné baterie | výchozí 95 % |
 | Používat naučenou korekci | vypnuté = jen se učí a měří přesnost, předpověď se nemění |
@@ -78,7 +79,8 @@ Zapnete ho v **Konfigurovat** výběrem senzoru skutečné výroby. Může to b�
 - Ozáření panelu se rozloží na **přímé slunce** a **rozptýlené světlo**.
 - Stín se učí v mapě oblohy **azimut × výška slunce** (políčka 10° × 5°), ne podle hodin. Strom tedy stíní při stejné poloze slunce v kterékoli roční době.
 - **Kalibrace** zachytí celkový rozdíl mezi modelem a skutečností (ztráty, stáří panelů…).
-- Statistika je robustní: hodiny s plnou baterií, nízkým sluncem nebo zataženo se neučí. Odlehlé hodnoty (sníh, výpadek) výsledek nezkreslí.
+- Statistika je robustní: hodiny s plnou baterií, nízkým sluncem, zataženo nebo se sněhem na panelech se neučí. Odlehlé hodnoty (výpadek) výsledek nezkreslí.
+- Senzor FVE kalibrace ukazuje v atributech `hodin_bez_soc` a `hodin_se_snehem`, kolik hodin se z těchto důvodů vyřadilo.
 - Učí se při startu a pak každou noc v 1:20.
 
 **Meteostanice:** největší šum v učení je chyba předpovědi počasí. Když ALADIN slíbí jasno a přijde mrak, nedá se poznat, jestli výrobu snížil mrak, nebo stín. S naměřeným zářením integrace porovná předpověď se skutečností a vyřadí:
@@ -103,6 +105,27 @@ Výsledek je v atributu `meteostanice` senzoru FVE kalibrace. Čidlo by nemělo 
 - Listnatý strom stíní v létě víc než v zimě. Mapa se mění postupně, jak přibývají data.
 - Při změně ploch nebo senzorů začne učení znovu (opět z historie).
 
+## Sníh na panelech
+
+Integrace si hodinu po hodině vede stav sněhu na každé ploše. Používá zjednodušený model Marion et al. (NREL):
+- **Zakrytí:** napadne-li aspoň 1 cm sněhu (při teplotě do +2 °C), panely se zakryjí.
+- **Sjíždění:** sníh sjíždí, když je teplo nebo když slunce panel ohřeje (teplota vzduchu > −GTI/80). Za hodinu sjede 19,7 % · sin(sklon) panelu. Panel se sklonem 35° se tak čistí asi 9 hodin vhodných podmínek, panel se sklonem 10° asi 30 hodin.
+- Předpověď počítá i se sněhem, který napadl v posledních 72 hodinách.
+
+**Oprava podle skutečné výroby** (jen se zapnutým samoučením). Každou hodinu (v hh:15) se výroba za poslední hodiny porovná s předpovědí bez sněhu:
+- model hlásí sníh, ale panely vyrábějí aspoň 60 % → **panely jsou čisté**,
+- model hlásí čisto, ale při jasné obloze po sněžení vyrábějí pod 15 % → **sníh leží**.
+
+Hodiny s plnou baterií se neposuzují. Oprava platí 72 hodin a simulace od ní pokračuje dál. Máte-li baterii bez přetoků do sítě, nastavte senzor SOC: jinak by nízká výroba při plné baterii po sněžení mohla vypadat jako sníh.
+
+Binární senzor **Sníh na panelech** má atributy:
+- `pokryti`: odhad pokrytí v %,
+- `predpokladane_ocisteni`: kdy budou panely podle předpovědi čisté,
+- `zasnezeni_ocekavano`: kdy se čeká zasněžení,
+- `oprava_podle_vyroby`: poslední oprava podle výroby.
+
+V hodinovém rozpisu senzorů výroby je pole `snow` (pokrytí v %).
+
 ## Jak se počítá výroba
 
 Open-Meteo dopočítá ozáření nakloněné plochy (GTI) z přímé a difuzní složky ALADINu. Hodnota je průměr za předchozí hodinu.
@@ -118,7 +141,7 @@ Výkony ploch se sečtou a součet se omezí výkonem střídače. Při ořezu s
 
 Open-Meteo vrací ozáření jen pro jednu orientaci na dotaz. Každá plocha tedy znamená jeden malý dotaz navíc (při 30min intervalu a 3 plochách zhruba 190 dotazů za den).
 
-Jde o jednoduchý model. Stínění se naučí samoučení (viz výše). Nezohledňuje sníh na panelech ani degradaci. Ztráty doporučuji po pár týdnech zkalibrovat podle skutečné výroby.
+Jde o jednoduchý model. Stínění se naučí samoučení a sníh na panelech se odhaduje (viz výše). Nezohledňuje degradaci. Ztráty doporučuji po pár týdnech zkalibrovat podle skutečné výroby.
 
 ## Poznámky
 

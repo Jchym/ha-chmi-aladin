@@ -59,6 +59,13 @@ def _gti(pid: str | None) -> Getter:
     return lambda p: p.gti.get(pid) if pid else None
 
 
+def _snow(pid: str | None) -> Getter:
+    """Pokrytí panelů sněhem v %."""
+    if pid is None:
+        return lambda p: p.snow_total * 100
+    return lambda p: p.snow.get(pid, 0.0) * 100
+
+
 _GHI = _val("shortwave_radiation")
 _SUN = _val("sunshine_duration")
 
@@ -144,10 +151,16 @@ _RAD_FIELDS = {
 }
 _PV_FIELDS = {
     "pv_wh": _pv,
-    "pv_wh_raw": lambda _pid: lambda p: p.pv_raw_total,  # bez naučené korekce
+    "pv_wh_raw": lambda _pid: lambda p: p.pv_raw_total,  # bez naučené korekce a sněhu
+    "snow": _snow,
     "temperature": _val("temperature_2m"),
 }
-_PLANE_FIELDS = {"pv_wh": _pv, "gti": _gti, "temperature": _val("temperature_2m")}
+_PLANE_FIELDS = {
+    "pv_wh": _pv,
+    "gti": _gti,
+    "snow": _snow,
+    "temperature": _val("temperature_2m"),
+}
 
 _IRR = dict(
     native_unit_of_measurement=UnitOfIrradiance.WATTS_PER_SQUARE_METER,
@@ -251,6 +264,8 @@ def _calibration_attrs(c: AladinCoordinator, _pid: str | None) -> dict[str, Any]
         "posledni_uceni": learner.last_learned.isoformat() if learner.last_learned else None,
         "chyba": learner.last_error,
         "meteostanice": model.station if model else None,
+        "hodin_bez_soc": model.no_soc if model else 0,
+        "hodin_se_snehem": model.snow if model else 0,
         "stineni_pocet_policek": sum(1 for s in shade if s["propustnost"] < 0.8),
         "mapa_stineni": shade,
     }

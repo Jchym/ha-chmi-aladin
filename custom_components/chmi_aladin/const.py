@@ -62,3 +62,4 @@ LEARN_DAYS: Final = 365  # maximální stáří dat pro učení
 NOCT: Final = 45.0  # °C, jmenovitá provozní teplota článku
 
 ONE_HOUR: Final = timedelta(hours=1)
+PAST_HOURS: Final = 72  # hodin zpět v předpovědi – stav sněhu na panelech

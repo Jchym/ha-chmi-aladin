@@ -12,8 +12,15 @@ from typing import Any
 
 import aiohttp
 
-from .const import API_URL, FORECAST_DAYS, HISTORY_API_URL, NOCT, ONE_HOUR
-from .learning import ShadingModel, beam_fraction, hour_sun, incidence_cos, optical
+from .const import API_URL, FORECAST_DAYS, HISTORY_API_URL, NOCT, ONE_HOUR, PAST_HOURS
+from .learning import (
+    PanelSnow,
+    ShadingModel,
+    beam_fraction,
+    hour_sun,
+    incidence_cos,
+    optical,
+)
 
 HOURLY_VARS = [
     "temperature_2m",
@@ -22,6 +29,7 @@ HOURLY_VARS = [
     "apparent_temperature",
     "precipitation_probability",
     "precipitation",
+    "snowfall",
     "weather_code",
     "pressure_msl",
     "cloud_cover",
@@ -129,6 +137,9 @@ class HourlyPoint:
     pv_total: float | None = None  # W po korekci a ořezu střídačem; None = bez FVE
     pv_raw_total: float | None = None  # W bez korekce a bez ořezu (pro učení a srovnání)
     f_beam: float = 0.0  # podíl přímého slunce (vážený výkonem ploch)
+    snow: dict[str, float] = field(default_factory=dict)  # plane_id -> pokrytí sněhem 0–1
+    snow_total: float = 0.0  # pokrytí sněhem vážené výkonem ploch (kWp)
+    pv_nosnow_total: float | None = None  # W po korekci a ořezu, ale bez vlivu sněhu
     sun_az: float = 0.0
     sun_el: float = 0.0
 
@@ -203,11 +214,14 @@ def parse_response(
     system: PvSystem | None = None,
     plane_gti: dict[str, dict[int, float | None]] | None = None,
     model: ShadingModel | None = None,
+    snow_override: tuple[int, float] | None = None,
 ) -> ForecastData:
     """Převede JSON (timeformat=unixtime) na ForecastData.
 
     `plane_gti` je pro každou plochu mapování unix čas -> GTI.
     `model` je naučená korekce (None = bez korekce).
+    `snow_override` je (unix začátek hodiny, pokrytí) – stav sněhu zjištěný
+    ze skutečné výroby; od té hodiny simulace pokračuje z něj.
     """
     _check(payload)
     plane_gti = plane_gti or {}
@@ -228,6 +242,12 @@ def parse_response(
     hourly = payload.get("hourly") or {}
     times = hourly.get("time") or []
     keys = [k for k in hourly if k != "time"]
+    snow: dict[str, PanelSnow] = {}
+    if data.has_pv:
+        initial = 0.0
+        if snow_override and times and snow_override[0] < int(times[0]) - 3600:
+            initial = snow_override[1]
+        snow = {p.plane_id: PanelSnow(p.tilt, initial) for p in system.planes}
     for idx, raw_time in enumerate(times):
         values = {k: hourly[k][idx] for k in keys}
         if values.get("temperature_2m") is None:
@@ -235,7 +255,7 @@ def parse_response(
         point = HourlyPoint(time=_ts(raw_time), values=values)
         if data.has_pv:
             point.sun_az, point.sun_el = hour_sun(point.start, data.latitude, data.longitude)
-            _compute_pv(point, system, plane_gti, int(raw_time), model)
+            _compute_pv(point, system, plane_gti, int(raw_time), model, snow, snow_override)
         data.hourly.append(point)
 
     daily = payload.get("daily") or {}
@@ -260,15 +280,19 @@ def _compute_pv(
     plane_gti: dict[str, dict[int, float | None]],
     unix_time: int,
     model: ShadingModel | None = None,
+    snow: dict[str, PanelSnow] | None = None,
+    snow_override: tuple[int, float] | None = None,
 ) -> None:
-    """Spočítá výkon ploch, použije naučenou korekci a ořízne celkový výkon
-    společným střídačem.
+    """Spočítá výkon ploch, použije naučenou korekci a sníh a ořízne celkový
+    výkon společným střídačem.
 
     Při ořezu se výkon jednotlivých ploch poměrně sníží, aby jejich součet
     odpovídal celku. Poloha slunce (`point.sun_az/sun_el`) musí být vyplněná.
     """
     temperature = point.get("temperature_2m")
     dni = point.get("direct_normal_irradiance")
+    snowfall = point.get("snowfall")
+    start_ts = unix_time - 3600
     raw: dict[str, float] = {}
     corrected: dict[str, float] = {}
     beam_weighted = 0.0
@@ -286,14 +310,31 @@ def _compute_pv(
         corrected[plane.plane_id] = (
             power * model.factor(point.sun_az, point.sun_el, f_beam) if model else power
         )
+        if snow is not None:
+            state = snow[plane.plane_id]
+            state.add_snowfall(snowfall, temperature)
+            if snow_override and snow_override[0] == start_ts:
+                state.coverage = snow_override[1]
+            point.snow[plane.plane_id] = state.coverage
+            state.slide(temperature, gti)
     point.pv_raw_total = sum(raw.values())
     point.f_beam = beam_weighted / point.pv_raw_total if point.pv_raw_total else 0.0
-    raw = corrected
-    total = sum(raw.values())
+    kwp = sum(p.kwp for p in system.planes) or 1.0
+    point.snow_total = sum(
+        point.snow.get(p.plane_id, 0.0) * p.kwp for p in system.planes
+    ) / kwp
     limit = system.inverter_kw * 1000.0
-    scale = limit / total if limit > 0 and total > limit else 1.0
-    point.pv = {pid: value * scale for pid, value in raw.items()}
-    point.pv_total = total * scale
+
+    def _clip(values: dict[str, float]) -> tuple[dict[str, float], float]:
+        total = sum(values.values())
+        scale = limit / total if limit > 0 and total > limit else 1.0
+        return {pid: v * scale for pid, v in values.items()}, total * scale
+
+    _, point.pv_nosnow_total = _clip(corrected)
+    with_snow = {
+        pid: value * (1.0 - point.snow.get(pid, 0.0)) for pid, value in corrected.items()
+    }
+    point.pv, point.pv_total = _clip(with_snow)
 
 
 class AladinClient:
@@ -313,6 +354,7 @@ class AladinClient:
         self.model = model
         self.system = system
         self.correction: ShadingModel | None = None  # naučená korekce
+        self.snow_override: tuple[int, float] | None = None  # sníh podle skutečné výroby
 
     def _base_params(self) -> dict[str, str]:
         return {
@@ -324,10 +366,20 @@ class AladinClient:
             "forecast_days": str(FORECAST_DAYS),
         }
 
+    def _hourly_range(self) -> dict[str, str]:
+        """Hodinová data i za minulé hodiny – kvůli stavu sněhu na panelech."""
+        if not self.system or not self.system.planes:
+            return {}
+        return {
+            "past_hours": str(PAST_HOURS),
+            "forecast_hours": str(FORECAST_DAYS * 24),
+        }
+
     def build_params(self) -> dict[str, str]:
         """Parametry hlavního dotazu (počasí a horizontální ozáření)."""
         return {
             **self._base_params(),
+            **self._hourly_range(),
             "current": ",".join(CURRENT_VARS),
             "hourly": ",".join(HOURLY_VARS),
             "daily": ",".join(DAILY_VARS),
@@ -337,6 +389,7 @@ class AladinClient:
         """Parametry dotazu na ozáření nakloněné plochy."""
         return {
             **self._base_params(),
+            **self._hourly_range(),
             "hourly": "global_tilted_irradiance",
             "tilt": f"{plane.tilt:g}",
             "azimuth": f"{plane.om_azimuth:g}",
@@ -371,7 +424,11 @@ class AladinClient:
             *(self._fetch(self.build_plane_params(p)) for p in planes),
         )
         return parse_response(
-            results[0], self.system, self._plane_gti(planes, results[1:]), self.correction
+            results[0],
+            self.system,
+            self._plane_gti(planes, results[1:]),
+            self.correction,
+            self.snow_override,
         )
 
     async def async_get_history(self, start: date, end: date) -> list[HourlyPoint]:
@@ -393,7 +450,7 @@ class AladinClient:
         }
         main = {
             **base,
-            "hourly": "temperature_2m,shortwave_radiation,direct_normal_irradiance",
+            "hourly": "temperature_2m,shortwave_radiation,direct_normal_irradiance,snowfall",
         }
         plane_params = [
             {
