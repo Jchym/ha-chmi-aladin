@@ -77,9 +77,15 @@ entities:
 layout:
   height: 320
   bargap: 0
+  # Legenda nad grafem, aby se nepřekrývala s popisky osy X.
   legend:
     orientation: h
-    y: -0.15
+    x: 0
+    xanchor: left
+    y: 1.02
+    yanchor: bottom
+  margin:
+    t: 40
   yaxis:
     # Karta jinak přizpůsobí osu viditelným datům (nezačínala by od nuly).
     autorange: true
