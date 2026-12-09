@@ -126,6 +126,22 @@ Binární senzor **Sníh na panelech** má atributy:
 
 V hodinovém rozpisu senzorů výroby je pole `snow` (pokrytí v %).
 
+## Dashboard
+
+Ve složce [`dashboard`](dashboard) je hotový dashboard ze standardních karet HA (nic se neinstaluje):
+- **Přehled:** výkon FVE teď (předpověď i skutečnost), sníh na panelech, graf předpovědi proti skutečnosti za 48 h, výroba dnes až pozítří se špičkou, hodinový průběh dne, počasí a osvit a panely jednotlivé plochy.
+- **Samoučení:** přesnost předpovědi (7 a 30 dní, s korekcí i bez ní), kalibrace, **mapa stínění** vykreslená na obloze, stav učení, sníh a meteostanice.
+
+Postup:
+1. Stáhněte [`dashboard/chmi_aladin.yaml`](dashboard/chmi_aladin.yaml) a v textovém editoru nahraďte tři značky:
+   - `LOKALITA`: začátek ID entit hlavního zařízení (např. `domov` pro `sensor.domov_fve_vyroba_dnes`),
+   - `PLOCHA`: začátek ID entit zařízení plochy (např. `domov_fve` pro `sensor.domov_fve_ozareni_panelu`),
+   - `SKUTECNA_VYROBA`: senzor skutečné výroby bez `sensor.`.
+2. Nastavení → Dashboardy → Přidat dashboard → Nový od začátku.
+3. Otevřete ho, klikněte na tužku → ⋮ → Editor kódu, vložte obsah souboru a uložte.
+
+Volitelně je k dispozici graf hodinové předpovědi dnes a zítra se skutečnou výrobou: [`dashboard/apexcharts_card.yaml`](dashboard/apexcharts_card.yaml). Potřebuje kartu [ApexCharts](https://github.com/RomRider/apexcharts-card) z HACS.
+
 ## Jak se počítá výroba
 
 Open-Meteo dopočítá ozáření nakloněné plochy (GTI) z přímé a difuzní složky ALADINu. Hodnota je průměr za předchozí hodinu.

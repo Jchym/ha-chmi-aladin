@@ -1,0 +1,321 @@
+# Dashboard pro integraci ČHMÚ Aladin – počasí a osvit
+#
+# Jen standardní karty Home Assistantu (nic se neinstaluje).
+# Vložení: Nastavení → Dashboardy → Přidat dashboard → Nový od začátku,
+# otevřít ho → tužka (Upravit) → ⋮ → Editor kódu → vložit celý soubor → Uložit.
+#
+# Před vložením nahraďte v textovém editoru (Poznámkový blok: Ctrl+H, Nahradit vše)
+# tři značky skutečnými ID entit:
+#   LOKALITA        -> začátek ID entit hlavního zařízení, např. „domov“
+#                      (sensor.domov_fve_vyroba_dnes, weather.domov)
+#   PLOCHA          -> začátek ID entit zařízení plochy, např. „domov_fve“
+#                      (sensor.domov_fve_ozareni_panelu)
+#   SKUTECNA_VYROBA -> senzor skutečné výroby (W) bez „sensor.“, např. „vevor_vykon_panelu“
+# Správná ID najdete v Nastavení → Zařízení a služby → ČHMÚ Aladin → zařízení.
+# Kartu, jejíž entita neexistuje (např. bez samoučení), můžete smazat.
+
+title: Počasí a FVE
+views:
+  - title: Přehled
+    path: prehled
+    icon: mdi:solar-power-variant
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: FVE teď
+            heading_style: title
+          - type: tile
+            entity: sensor.LOKALITA_fve_vykon_nyni
+            name: Předpověď teď
+          - type: tile
+            entity: sensor.SKUTECNA_VYROBA
+            name: Skutečnost teď
+          - type: tile
+            entity: sensor.LOKALITA_fve_vykon_pristi_hodinu
+            name: Za hodinu
+          - type: tile
+            entity: binary_sensor.LOKALITA_snih_na_panelech
+            name: Sníh na panelech
+          - type: history-graph
+            title: Předpověď a skutečnost (48 h)
+            hours_to_show: 48
+            grid_options:
+              columns: full
+            entities:
+              - entity: sensor.LOKALITA_fve_vykon_nyni
+                name: Předpověď
+              - entity: sensor.SKUTECNA_VYROBA
+                name: Skutečnost
+
+      - type: grid
+        cards:
+          - type: heading
+            heading: Výroba
+            heading_style: title
+          - type: tile
+            entity: sensor.LOKALITA_fve_vyroba_dnes
+            name: Dnes
+          - type: tile
+            entity: sensor.LOKALITA_fve_vyroba_zbyva_dnes
+            name: Zbývá dnes
+          - type: tile
+            entity: sensor.LOKALITA_fve_vyroba_zitra
+            name: Zítra
+          - type: tile
+            entity: sensor.LOKALITA_fve_vyroba_pozitri
+            name: Pozítří
+          - type: tile
+            entity: sensor.LOKALITA_fve_spicka_dnes
+            name: Špička dnes
+          - type: tile
+            entity: sensor.LOKALITA_fve_cas_spicky_dnes
+            name: V kolik
+          - type: tile
+            entity: sensor.LOKALITA_fve_spicka_zitra
+            name: Špička zítra
+          - type: tile
+            entity: sensor.LOKALITA_fve_cas_spicky_zitra
+            name: V kolik
+          - type: markdown
+            grid_options:
+              columns: full
+            content: |
+              {% set dnes = state_attr('sensor.LOKALITA_fve_vyroba_dnes', 'hourly') or [] %}
+              {% set zitra = state_attr('sensor.LOKALITA_fve_vyroba_zitra', 'hourly') or [] %}
+              {% set ns = namespace(rows=[]) %}
+              {% for h in dnes if (h.pv_wh_raw or 0) >= 10 %}
+              {% set ns.rows = ns.rows + [h] %}
+              {% endfor %}
+              **Hodinový průběh dnes** (Wh za hodinu)
+
+              | Hodina | Předpověď | Bez korekce | Sníh | Teplota |
+              |:--|--:|--:|--:|--:|
+              {% for h in ns.rows -%}
+              | {{ as_timestamp(h.period_start) | timestamp_custom('%H:%M') }} | {{ h.pv_wh | round(0) | int }} | {{ (h.pv_wh_raw or 0) | round(0) | int }} | {{ (h.snow or 0) | round(0) | int }} % | {{ h.temperature }} °C |
+              {% endfor %}
+              {% if not ns.rows %}Dnes už se nic nevyrobí.{% endif %}
+
+              Zítra celkem **{{ states('sensor.LOKALITA_fve_vyroba_zitra') }} kWh**{% if zitra | selectattr('snow', 'gt', 50) | list | count > 0 %}, část dne se sněhem na panelech{% endif %}.
+
+      - type: grid
+        cards:
+          - type: heading
+            heading: Počasí a osvit
+            heading_style: title
+          - type: weather-forecast
+            entity: weather.LOKALITA
+            forecast_type: daily
+            show_current: true
+            show_forecast: true
+            grid_options:
+              columns: full
+          - type: weather-forecast
+            entity: weather.LOKALITA
+            forecast_type: hourly
+            show_current: false
+            show_forecast: true
+            grid_options:
+              columns: full
+          - type: tile
+            entity: sensor.LOKALITA_globalni_ozareni
+            name: Ozáření teď
+          - type: tile
+            entity: sensor.LOKALITA_oblacnost
+            name: Oblačnost
+          - type: tile
+            entity: sensor.LOKALITA_osvit_dnes
+            name: Osvit dnes
+          - type: tile
+            entity: sensor.LOKALITA_osvit_zitra
+            name: Osvit zítra
+          - type: tile
+            entity: sensor.LOKALITA_slunecni_svit_dnes
+            name: Svit dnes
+          - type: tile
+            entity: sensor.LOKALITA_slunecni_svit_zitra
+            name: Svit zítra
+
+      - type: grid
+        cards:
+          - type: heading
+            heading: Panely FVE
+            heading_style: title
+          - type: tile
+            entity: sensor.PLOCHA_ozareni_panelu
+            name: Ozáření panelů
+          - type: tile
+            entity: sensor.PLOCHA_fve_vykon_nyni
+            name: Výkon teď
+          - type: tile
+            entity: sensor.PLOCHA_fve_vyroba_dnes
+            name: Výroba dnes
+          - type: tile
+            entity: sensor.PLOCHA_fve_vyroba_zitra
+            name: Výroba zítra
+
+  - title: Samoučení
+    path: uceni
+    icon: mdi:school-outline
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Přesnost předpovědi
+            heading_style: title
+          - type: gauge
+            entity: sensor.LOKALITA_fve_presnost_predpovedi_30_dni
+            name: Skutečnost / předpověď
+            min: 50
+            max: 150
+            needle: true
+            segments:
+              - from: 50
+                color: "#db4437"
+              - from: 80
+                color: "#ffa600"
+              - from: 90
+                color: "#43a047"
+              - from: 110
+                color: "#ffa600"
+              - from: 120
+                color: "#db4437"
+          - type: gauge
+            entity: sensor.LOKALITA_fve_kalibrace
+            name: Kalibrace
+            min: 50
+            max: 150
+            needle: true
+          - type: markdown
+            grid_options:
+              columns: full
+            content: |
+              {% set e = 'sensor.LOKALITA_fve_presnost_predpovedi_30_dni' %}
+              {% set a7 = state_attr(e, 'posledni_7_dni') %}
+              {% set a30 = state_attr(e, 'poslednich_30_dni') %}
+              {% if a30 %}
+              | | 7 dní | 30 dní |
+              |:--|--:|--:|
+              | Hodin v porovnání | {{ a7.hours if a7 else '–' }} | {{ a30.hours }} |
+              | Skutečná výroba | {{ a7.actual_kwh if a7 else '–' }} kWh | {{ a30.actual_kwh }} kWh |
+              | Předpověď bez korekce | {{ a7.raw_kwh if a7 else '–' }} kWh | {{ a30.raw_kwh }} kWh |
+              | Předpověď s korekcí | {{ a7.corrected_kwh if a7 else '–' }} kWh | {{ a30.corrected_kwh }} kWh |
+              | Poměr bez korekce | {{ a7.ratio_raw if a7 else '–' }} % | {{ a30.ratio_raw }} % |
+              | **Poměr s korekcí** | **{{ a7.ratio_corrected if a7 else '–' }} %** | **{{ a30.ratio_corrected }} %** |
+              | Průměrná hodinová chyba bez korekce | {{ a7.mae_raw_wh if a7 else '–' }} Wh | {{ a30.mae_raw_wh }} Wh |
+              | **Průměrná hodinová chyba s korekcí** | **{{ a7.mae_corrected_wh if a7 else '–' }} Wh** | **{{ a30.mae_corrected_wh }} Wh** |
+
+              100 % = předpověď přesně sedí. Počítají se jen hodiny, kdy výroba nebyla omezená plnou baterií ani sněhem.
+              {% else %}
+              Zatím není s čím porovnávat – samoučení potřebuje pár dní dat.
+              {% endif %}
+
+      - type: grid
+        cards:
+          - type: heading
+            heading: Mapa stínění
+            heading_style: title
+          - type: markdown
+            grid_options:
+              columns: full
+            content: |
+              {% set m = state_attr('sensor.LOKALITA_fve_kalibrace', 'mapa_stineni') or [] %}
+              {% if m %}
+              {% set azs = m | map(attribute='azimut') | list %}
+              {% set az0 = ((azs | min) // 10 * 10) | int %}
+              {% set az1 = ((azs | max) // 10 * 10) | int %}
+              {% set el1 = ((m | map(attribute='vyska') | max) // 5 * 5) | int %}
+              Propustnost přímého slunce podle polohy slunce na obloze.
+              Vodorovně azimut ({{ az0 }}–{{ az1 + 10 }}°), svisle výška slunce.
+
+              ```
+              {% for el in range(el1, -5, -5) -%}
+              {{ '%3d°' | format(el) }} {% for az in range(az0, az1 + 10, 10) -%}
+              {%- set c = m | selectattr('azimut', 'eq', az) | selectattr('vyska', 'eq', el) | list -%}
+              {%- if not c %}  {% else -%}
+              {%- set s = c[0].propustnost -%}
+              {{- '██' if s < 0.4 else '▓▓' if s < 0.6 else '▒▒' if s < 0.8 else '░░' if s < 0.95 else '··' -}}
+              {%- endif -%}
+              {%- endfor %}
+              {% endfor -%}
+              {{ '     ' }}{% for az in range(az0, az1 + 10, 10) -%}
+              {{- {90: 'V ', 180: 'J ', 270: 'Z '}.get(az, '' ~ ('┴ ' if az % 30 == 0 else '  ')) -}}
+              {%- endfor %}
+              ```
+
+              `██` silný stín · `▓▓` stín · `▒▒` částečný · `░░` slabý · `··` bez stínu · prázdné = málo dat
+              {% else %}
+              Mapa zatím není naučená.
+              {% endif %}
+          - type: entities
+            title: Stav učení
+            show_header_toggle: false
+            entities:
+              - entity: sensor.LOKALITA_fve_kalibrace
+                name: Kalibrace
+              - type: attribute
+                entity: sensor.LOKALITA_fve_kalibrace
+                attribute: hodin_k_uceni
+                name: Hodin k učení
+              - type: attribute
+                entity: sensor.LOKALITA_fve_kalibrace
+                attribute: jasnych_hodin
+                name: Z toho jasných
+              - type: attribute
+                entity: sensor.LOKALITA_fve_kalibrace
+                attribute: hodin_bez_soc
+                name: Vyřazeno – chybí SOC
+              - type: attribute
+                entity: sensor.LOKALITA_fve_kalibrace
+                attribute: hodin_se_snehem
+                name: Vyřazeno – sníh
+              - type: attribute
+                entity: sensor.LOKALITA_fve_kalibrace
+                attribute: stineni_pocet_policek
+                name: Políček se stínem
+              - type: attribute
+                entity: sensor.LOKALITA_fve_kalibrace
+                attribute: posledni_uceni
+                name: Poslední učení
+                format: relative
+              - type: attribute
+                entity: sensor.LOKALITA_fve_kalibrace
+                attribute: korekce_zapnuta
+                name: Korekce zapnutá
+
+      - type: grid
+        cards:
+          - type: heading
+            heading: Sníh a meteostanice
+            heading_style: title
+          - type: tile
+            entity: binary_sensor.LOKALITA_snih_na_panelech
+            name: Sníh na panelech
+          - type: markdown
+            grid_options:
+              columns: full
+            content: |
+              {% set e = 'binary_sensor.LOKALITA_snih_na_panelech' %}
+              {% set fmt = '%d.%m. %H:%M' %}
+              **Pokrytí teď:** {{ state_attr(e, 'pokryti') or 0 }} %
+
+              {% if state_attr(e, 'predpokladane_ocisteni') %}**Předpokládané očištění:** {{ as_timestamp(state_attr(e, 'predpokladane_ocisteni')) | timestamp_custom(fmt) }}
+              {% elif (state_attr(e, 'pokryti') or 0) >= 10 %}**Očištění:** v horizontu předpovědi se nečeká
+              {% endif %}
+
+              {% if state_attr(e, 'zasnezeni_ocekavano') %}**Očekávané zasněžení:** {{ as_timestamp(state_attr(e, 'zasnezeni_ocekavano')) | timestamp_custom(fmt) }}{% endif %}
+
+              {% set o = state_attr(e, 'oprava_podle_vyroby') %}
+              {% if o %}**Oprava podle výroby:** {{ o.stav }} ({{ as_timestamp(o.hodina) | timestamp_custom(fmt) }}){% endif %}
+
+              {% set st = state_attr('sensor.LOKALITA_fve_kalibrace', 'meteostanice') %}
+              {% if st %}
+              ---
+              **Meteostanice:** {{ 'používá se' if st.pouzito else 'nepoužívá se' }}{% if st.duvod %} – {{ st.duvod }}{% endif %}
+
+              Odchylka čidla {{ st.odchylka_cidla }} (rozsah {{ st.odchylka_rozsah | join('–') }}), vyřazeno {{ st.dnu_vyrazeno }} z {{ st.dnu_porovnano }} dnů a {{ st.hodin_vyrazeno }} hodin{% if st.hodinovy_filtr is defined and not st.hodinovy_filtr %}, hodinový filtr vypnutý{% endif %}.
+              {% endif %}
