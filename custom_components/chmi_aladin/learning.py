@@ -39,7 +39,7 @@ K_LIMITS = (0.2, 1.5)
 S_LIMITS = (0.0, 1.2)
 
 # Verze výpočtu surové předpovědi – při změně se uložené vzorky zahodí a učí se znovu.
-MODEL_VERSION = 3  # 2 = ztráty odrazem na skle (IAM), 3 = sníh na panelech
+MODEL_VERSION = 4  # 2 = odraz na skle (IAM), 3 = sníh, 4 = ranní námraza/rosa
 
 # Meteostanice: filtr hodin/dní, kdy předpověď počasí nesouhlasila se skutečností
 STATION_DAY_TOLERANCE = 0.2  # ±20 % denního součtu (po odečtení systematické odchylky čidla)
@@ -237,6 +237,70 @@ def snow_check(
     return override
 
 
+# ---- ranní námraza a rosa -------------------------------------------------
+
+RISK_NONE = 0
+RISK_DEW = 1  # rosa: noc blízko nasycení (T − Td ≤ 2 K)
+RISK_FROST = 2  # námraza: noc s teplotou ≤ 1 °C
+FROST_TEMP = 1.0  # °C – minimum noční teploty pro námrazu
+DEW_SPREAD = 2.0  # K – minimum rozdílu teploty a rosného bodu pro rosu
+MORNING_HOURS = 4  # kolik hodin po východu se ranní ztráta učí a používá
+MIN_NIGHT_HOURS = 4  # méně nočních hodin v datech -> riziko neznámé
+MORNING_SHRINK = 3.0  # přitahování málo podložených činitelů k 1
+MORNING_MIN_SAMPLES = 3
+MORNING_LIMITS = (0.1, 1.05)
+RISK_NAMES = {RISK_DEW: "rosa", RISK_FROST: "námraza"}
+
+
+@dataclass
+class MorningTracker:
+    """Prochází hodiny po sobě a určuje riziko námrazy/rosy pro ráno.
+
+    V noci (slunce pod obzorem) sbírá minimum teploty a rozdílu teploty
+    a rosného bodu. Pro prvních `MORNING_HOURS` hodin po východu vrací
+    (riziko, hodina po východu), jinak (RISK_NONE, None).
+    """
+
+    night_hours: int = 0
+    min_temp: float | None = None
+    min_spread: float | None = None
+    risk: int = RISK_NONE
+    hour: int | None = None  # hodina po východu (0 = první hodina se sluncem)
+
+    def step(
+        self, sun_el: float, temperature: float | None, dew_point: float | None
+    ) -> tuple[int, int | None]:
+        if sun_el <= 0:
+            if self.hour is not None:  # začíná nová noc
+                self.night_hours = 0
+                self.min_temp = self.min_spread = None
+                self.hour = None
+            if temperature is not None:
+                self.night_hours += 1
+                self.min_temp = (
+                    temperature if self.min_temp is None else min(self.min_temp, temperature)
+                )
+                if dew_point is not None:
+                    spread = temperature - dew_point
+                    self.min_spread = (
+                        spread if self.min_spread is None else min(self.min_spread, spread)
+                    )
+            return RISK_NONE, None
+        if self.hour is None:  # východ slunce: vyhodnotit uplynulou noc
+            self.hour = 0
+            self.risk = RISK_NONE
+            if self.night_hours >= MIN_NIGHT_HOURS and self.min_temp is not None:
+                if self.min_temp <= FROST_TEMP:
+                    self.risk = RISK_FROST
+                elif self.min_spread is not None and self.min_spread <= DEW_SPREAD:
+                    self.risk = RISK_DEW
+        else:
+            self.hour += 1
+        if self.hour < MORNING_HOURS:
+            return self.risk, self.hour
+        return RISK_NONE, None
+
+
 # ---- model ----------------------------------------------------------------
 
 
@@ -258,10 +322,23 @@ class ShadingModel:
     station: dict[str, Any] | None = None  # souhrn filtru meteostanice
     no_soc: int = 0  # hodin vyřazených kvůli chybějícímu SOC
     snow: int = 0  # hodin vyřazených kvůli sněhu na panelech
+    # ranní ztráta: (riziko, hodina po východu) -> činitel výkonu, a počty hodin
+    morning: dict[tuple[int, int], float] = field(default_factory=dict)
+    morning_counts: dict[tuple[int, int], int] = field(default_factory=dict)
 
-    def factor(self, sun_az: float, sun_el: float, f_beam: float) -> float:
+    def factor(
+        self,
+        sun_az: float,
+        sun_el: float,
+        f_beam: float,
+        risk: int = RISK_NONE,
+        morning_hour: int | None = None,
+    ) -> float:
         s = self.shade.get(bin_of(sun_az, sun_el), 1.0)
-        return self.k * (f_beam * s + (1.0 - f_beam))
+        value = self.k * (f_beam * s + (1.0 - f_beam))
+        if risk and morning_hour is not None:
+            value *= self.morning.get((risk, morning_hour), 1.0)
+        return value
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -271,6 +348,10 @@ class ShadingModel:
             "station": self.station,
             "no_soc": self.no_soc,
             "snow": self.snow,
+            "morning": [
+                [r, h, f, self.morning_counts.get((r, h), 0)]
+                for (r, h), f in self.morning.items()
+            ],
             "bins": [[az, el, s, self.counts.get((az, el), 0)] for (az, el), s in self.shade.items()],
         }
 
@@ -284,6 +365,9 @@ class ShadingModel:
             no_soc=int(data.get("no_soc", 0)),
             snow=int(data.get("snow", 0)),
         )
+        for r, h, f, n in data.get("morning", []):
+            model.morning[(int(r), int(h))] = float(f)
+            model.morning_counts[(int(r), int(h))] = int(n)
         for az, el, s, n in data.get("bins", []):
             model.shade[(int(az), int(el))] = float(s)
             model.counts[(int(az), int(el))] = int(n)
@@ -304,6 +388,14 @@ class Sample:
     ghi_fc: float | None = None  # předpověď globálního záření (W/m²) z modelu
     ghi_meas: float | None = None  # změřené záření z meteostanice (W/m²)
     snow: float = 0.0  # odhad pokrytí panelů sněhem (0–1, vážený výkonem)
+    temp: float | None = None  # teplota vzduchu (°C)
+    dew: float | None = None  # rosný bod (°C)
+    risk: int = RISK_NONE  # riziko námrazy/rosy z uplynulé noci
+    morning_hour: int | None = None  # hodina po východu slunce (jen ráno)
+
+    @property
+    def risky_morning(self) -> bool:
+        return self.risk != RISK_NONE and self.morning_hour is not None
 
     def to_list(self) -> list[Any]:
         def r(value: float | None, nd: int = 1) -> float | None:
@@ -320,6 +412,10 @@ class Sample:
             r(self.ghi_fc),
             r(self.ghi_meas),
             round(self.snow, 2),
+            r(self.temp),
+            r(self.dew),
+            self.risk,
+            self.morning_hour,
         ]
 
     @classmethod
@@ -469,50 +565,106 @@ def fit(
     clip_wh: float | None = None,
     require_soc: bool = False,
 ) -> ShadingModel:
-    """Naučí kalibraci `k` a mapu stínění ze vzorků."""
+    """Naučí kalibraci `k`, mapu stínění a ranní ztrátu ze vzorků."""
     excluded, station = station_mismatch(samples)
-    good = [s for s in samples if usable(s, soc_full, clip_wh, excluded, require_soc)]
-    model = ShadingModel(samples=len(good), station=station)
+    candidates = [s for s in samples if usable(s, soc_full, clip_wh, excluded, require_soc)]
+    model = ShadingModel(station=station)
     daylight = [s for s in samples if s.sun_el >= MIN_ELEVATION and s.raw_wh >= MIN_RAW_WH]
     model.snow = sum(1 for s in daylight if s.snow > SNOW_LEARN_MAX)
     if require_soc:
         model.no_soc = sum(
             1 for s in daylight if s.soc_max is None and s.snow <= SNOW_LEARN_MAX
         )
-    if len(good) < 10:
-        return model
 
-    clear = [s for s in good if s.f_beam >= CLEAR_BEAM]
+    # 1. krok: bez rizikových rán (námraza, rosa by se naučily jako stín)
+    normal = [(s, s.actual_wh) for s in candidates if not s.risky_morning]
+    if len(normal) < 10:
+        model.samples = len(normal)
+        return model
+    _fit_k_shade(model, normal)
+    _fit_morning(model, candidates)
+
+    # 2. krok: riziková rána zpět, přepočtená o naučenou ranní ztrátu
+    if model.morning:
+        items = normal + [
+            (s, s.actual_wh / model.morning[(s.risk, s.morning_hour)])
+            for s in candidates
+            if s.risky_morning and (s.risk, s.morning_hour) in model.morning
+        ]
+        _fit_k_shade(model, items)
+        _fit_morning(model, candidates)
+    return model
+
+
+def _fit_k_shade(model: ShadingModel, items: list[tuple[Sample, float]]) -> None:
+    """Kalibrace `k` a mapa stínění z dvojic (vzorek, skutečná výroba Wh)."""
+    model.samples = len(items)
+    model.shade.clear()
+    model.counts.clear()
+    clear = [(s, a) for s, a in items if s.f_beam >= CLEAR_BEAM]
     model.clear_samples = len(clear)
 
-    # 1) kalibrace k: horní kvantil poměrů po políčkách, pak „typické nestíněné“ políčko
-    by_bin: dict[tuple[int, int], list[Sample]] = defaultdict(list)
-    for s in clear:
-        by_bin[bin_of(s.sun_az, s.sun_el)].append(s)
+    # kalibrace k: horní kvantil poměrů po políčkách, pak „typické nestíněné“ políčko
+    by_bin: dict[tuple[int, int], list[tuple[Sample, float]]] = defaultdict(list)
+    for s, a in clear:
+        by_bin[bin_of(s.sun_az, s.sun_el)].append((s, a))
     bin_ratios = [
-        _quantile([s.actual_wh / s.raw_wh for s in group], QUANTILE)
+        _quantile([a / s.raw_wh for s, a in group], QUANTILE)
         for group in by_bin.values()
         if len(group) >= 3
     ]
     if len(bin_ratios) >= 5:
         k = _quantile(bin_ratios, 0.75)
     else:
-        k = _quantile([s.actual_wh / s.raw_wh for s in good], QUANTILE)
+        k = _quantile([a / s.raw_wh for s, a in items], QUANTILE)
     model.k = max(K_LIMITS[0], min(K_LIMITS[1], k))
 
-    # 2) stínění přímého slunce v každém políčku
+    # stínění přímého slunce v každém políčku
     for key, group in by_bin.items():
         if len(group) < MIN_BIN_SAMPLES:
             continue
-        values = [
-            (s.actual_wh / s.raw_wh / model.k - (1.0 - s.f_beam)) / s.f_beam for s in group
-        ]
+        values = [(a / s.raw_wh / model.k - (1.0 - s.f_beam)) / s.f_beam for s, a in group]
         est = _quantile(values, QUANTILE)
         n = len(group)
         shrunk = (n * est + SHRINK * 1.0) / (n + SHRINK)
         model.shade[key] = round(max(S_LIMITS[0], min(S_LIMITS[1], shrunk)), 3)
         model.counts[key] = n
-    return model
+
+
+def _fit_morning(model: ShadingModel, samples: list[Sample]) -> None:
+    """Ranní ztráta po rizikové noci, relativně k běžným ránům ve stejné hodině."""
+    model.morning.clear()
+    model.morning_counts.clear()
+
+    def ratio(s: Sample) -> float:
+        return s.actual_wh / (s.raw_wh * model.factor(s.sun_az, s.sun_el, s.f_beam))
+
+    normal: dict[int, list[float]] = defaultdict(list)  # běžná rána podle hodiny
+    risky: dict[tuple[int, int], list[float]] = defaultdict(list)
+    for s in samples:
+        if s.morning_hour is None:
+            continue
+        if s.risky_morning:
+            risky[(s.risk, s.morning_hour)].append(ratio(s))
+        else:
+            normal[s.morning_hour].append(ratio(s))
+    for (risk, hour), values in risky.items():
+        n = len(values)
+        if n < MORNING_MIN_SAMPLES:
+            continue
+        reference = _quantile(normal[hour], 0.5) if len(normal[hour]) >= 5 else 1.0
+        if reference <= 0:
+            continue
+        est = _quantile(values, 0.5) / reference
+        shrunk = (n * est + MORNING_SHRINK * 1.0) / (n + MORNING_SHRINK)
+        model.morning[(risk, hour)] = round(
+            max(MORNING_LIMITS[0], min(MORNING_LIMITS[1], shrunk)), 3
+        )
+        model.morning_counts[(risk, hour)] = n
+
+
+def _sample_factor(model: ShadingModel, s: Sample) -> float:
+    return model.factor(s.sun_az, s.sun_el, s.f_beam, s.risk, s.morning_hour)
 
 
 def accuracy(
@@ -534,7 +686,7 @@ def accuracy(
     actual = sum(s.actual_wh for s in rows)
     raw = sum(s.raw_wh for s in rows)
     corrected = sum(
-        s.raw_wh * (model.factor(s.sun_az, s.sun_el, s.f_beam) if model else 1.0)
+        s.raw_wh * (_sample_factor(model, s) if model else 1.0)
         for s in rows
     )
     return {
@@ -550,7 +702,7 @@ def accuracy(
             sum(
                 abs(
                     s.actual_wh
-                    - s.raw_wh * (model.factor(s.sun_az, s.sun_el, s.f_beam) if model else 1.0)
+                    - s.raw_wh * (_sample_factor(model, s) if model else 1.0)
                 )
                 for s in rows
             )

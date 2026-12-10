@@ -28,6 +28,7 @@ from homeassistant.util import dt as dt_util
 from .api import HourlyPoint, PlaneConfig
 from .coordinator import AladinConfigEntry, AladinCoordinator
 from .entity import AladinEntity
+from .learning import RISK_NAMES
 
 UNIT_KWH_M2 = "kWh/m²"
 
@@ -153,6 +154,7 @@ _PV_FIELDS = {
     "pv_wh": _pv,
     "pv_wh_raw": lambda _pid: lambda p: p.pv_raw_total,  # bez naučené korekce a sněhu
     "snow": _snow,
+    "morning_risk": lambda _pid: lambda p: p.morning_risk if p.morning_hour is not None else None,
     "temperature": _val("temperature_2m"),
 }
 _PLANE_FIELDS = {
@@ -266,6 +268,17 @@ def _calibration_attrs(c: AladinCoordinator, _pid: str | None) -> dict[str, Any]
         "meteostanice": model.station if model else None,
         "hodin_bez_soc": model.no_soc if model else 0,
         "hodin_se_snehem": model.snow if model else 0,
+        "ranni_ztrata": [
+            {
+                "typ": RISK_NAMES.get(risk, risk),
+                "hodina_po_vychodu": hour + 1,
+                "cinitel": factor,
+                "hodin": model.morning_counts.get((risk, hour), 0),
+            }
+            for (risk, hour), factor in sorted(model.morning.items())
+        ]
+        if model
+        else [],
         "stineni_pocet_policek": sum(1 for s in shade if s["propustnost"] < 0.8),
         "mapa_stineni": shade,
     }

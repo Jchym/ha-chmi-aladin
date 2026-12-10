@@ -81,6 +81,12 @@ Zapnete ho v **Konfigurovat** výběrem senzoru skutečné výroby. Může to b�
 - **Kalibrace** zachytí celkový rozdíl mezi modelem a skutečností (ztráty, stáří panelů…).
 - Statistika je robustní: hodiny s plnou baterií, nízkým sluncem, zataženo nebo se sněhem na panelech se neučí. Odlehlé hodnoty (výpadek) výsledek nezkreslí.
 - Senzor FVE kalibrace ukazuje v atributech `hodin_bez_soc` a `hodin_se_snehem`, kolik hodin se z těchto důvodů vyřadilo.
+
+**Ranní námraza a rosa:** po noci, kdy teplota klesla na 1 °C a níž (**námraza**) nebo kdy byl rozdíl teploty a rosného bodu nejvýš 2 K (**rosa**), bývají panely ráno namrzlé nebo orosené a vyrábějí méně.
+- Integrace sleduje noční teplotu a rosný bod z ALADINu a pro první 4 hodiny po východu slunce se učí zvlášť pro rosu a pro námrazu, kolik výkonu se ztrácí proti běžnému ránu.
+- Naučenou ztrátu použije v předpovědi, kdykoli ALADIN předpovídá rizikovou noc.
+- Učení probíhá ve dvou krocích. Nejdřív se kalibrace a stínění naučí bez rizikových rán, aby se námraza nenaučila jako „stín“ na východě. Pak se riziková rána přepočtou o naučenou ztrátu a vrátí se do učení, takže pro stín na východě nechybějí data.
+- Výsledek je v atributu `ranni_ztrata` senzoru FVE kalibrace (typ, hodina po východu, činitel, počet hodin). V hodinovém rozpisu výroby je pole `morning_risk` (1 = rosa, 2 = námraza).
 - Učí se při startu a pak každou noc v 1:20.
 
 **Meteostanice:** největší šum v učení je chyba předpovědi počasí. Když ALADIN slíbí jasno a přijde mrak, nedá se poznat, jestli výrobu snížil mrak, nebo stín. S naměřeným zářením integrace porovná předpověď se skutečností a vyřadí:

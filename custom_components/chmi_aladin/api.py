@@ -14,6 +14,7 @@ import aiohttp
 
 from .const import API_URL, FORECAST_DAYS, HISTORY_API_URL, NOCT, ONE_HOUR, PAST_HOURS
 from .learning import (
+    MorningTracker,
     PanelSnow,
     ShadingModel,
     beam_fraction,
@@ -140,6 +141,8 @@ class HourlyPoint:
     snow: dict[str, float] = field(default_factory=dict)  # plane_id -> pokrytí sněhem 0–1
     snow_total: float = 0.0  # pokrytí sněhem vážené výkonem ploch (kWp)
     pv_nosnow_total: float | None = None  # W po korekci a ořezu, ale bez vlivu sněhu
+    morning_risk: int = 0  # 0 = nic, 1 = rosa, 2 = námraza (podle uplynulé noci)
+    morning_hour: int | None = None  # hodina po východu slunce (jen první hodiny)
     sun_az: float = 0.0
     sun_el: float = 0.0
 
@@ -248,6 +251,7 @@ def parse_response(
         if snow_override and times and snow_override[0] < int(times[0]) - 3600:
             initial = snow_override[1]
         snow = {p.plane_id: PanelSnow(p.tilt, initial) for p in system.planes}
+    morning = MorningTracker()
     for idx, raw_time in enumerate(times):
         values = {k: hourly[k][idx] for k in keys}
         if values.get("temperature_2m") is None:
@@ -255,6 +259,9 @@ def parse_response(
         point = HourlyPoint(time=_ts(raw_time), values=values)
         if data.has_pv:
             point.sun_az, point.sun_el = hour_sun(point.start, data.latitude, data.longitude)
+            point.morning_risk, point.morning_hour = morning.step(
+                point.sun_el, values.get("temperature_2m"), values.get("dew_point_2m")
+            )
             _compute_pv(point, system, plane_gti, int(raw_time), model, snow, snow_override)
         data.hourly.append(point)
 
@@ -308,7 +315,12 @@ def _compute_pv(
         raw[plane.plane_id] = power
         beam_weighted += power * f_beam
         corrected[plane.plane_id] = (
-            power * model.factor(point.sun_az, point.sun_el, f_beam) if model else power
+            power
+            * model.factor(
+                point.sun_az, point.sun_el, f_beam, point.morning_risk, point.morning_hour
+            )
+            if model
+            else power
         )
         if snow is not None:
             state = snow[plane.plane_id]
@@ -450,7 +462,7 @@ class AladinClient:
         }
         main = {
             **base,
-            "hourly": "temperature_2m,shortwave_radiation,direct_normal_irradiance,snowfall",
+            "hourly": "temperature_2m,dew_point_2m,shortwave_radiation,direct_normal_irradiance,snowfall",
         }
         plane_params = [
             {

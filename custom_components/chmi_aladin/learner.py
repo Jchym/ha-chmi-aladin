@@ -209,6 +209,10 @@ class AladinLearner:
                 ghi_fc=point.get("shortwave_radiation"),
                 ghi_meas=ghi_meas.get(key),
                 snow=point.snow_total,
+                temp=point.get("temperature_2m"),
+                dew=point.get("dew_point_2m"),
+                risk=point.morning_risk,
+                morning_hour=point.morning_hour,
             )
             added += 1
         _LOGGER.debug("Učení FVE: přidáno %d hodin od %s", added, first)

@@ -91,10 +91,10 @@ views:
               {% endfor %}
               **Hodinový průběh dnes** (Wh za hodinu)
 
-              | Hodina | Předpověď | Bez korekce | Sníh | Teplota |
-              |:--|--:|--:|--:|--:|
+              | Hodina | Předpověď | Bez korekce | Sníh | Ráno | Teplota |
+              |:--|--:|--:|--:|:--|--:|
               {% for h in ns.rows -%}
-              | {{ as_timestamp(h.period_start) | timestamp_custom('%H:%M') }} | {{ h.pv_wh | round(0) | int }} | {{ (h.pv_wh_raw or 0) | round(0) | int }} | {{ (h.snow or 0) | round(0) | int }} % | {{ h.temperature }} °C |
+              | {{ as_timestamp(h.period_start) | timestamp_custom('%H:%M') }} | {{ h.pv_wh | round(0) | int }} | {{ (h.pv_wh_raw or 0) | round(0) | int }} | {{ (h.snow or 0) | round(0) | int }} % | {{ {1: 'rosa', 2: 'námraza'}.get(h.morning_risk | int(0), '') }} | {{ h.temperature }} °C |
               {% endfor %}
               {% if not ns.rows %}Dnes už se nic nevyrobí.{% endif %}
 
@@ -250,6 +250,27 @@ views:
               `██` silný stín · `▓▓` stín · `▒▒` částečný · `░░` slabý · `··` bez stínu · prázdné = málo dat
               {% else %}
               Mapa zatím není naučená.
+              {% endif %}
+          - type: markdown
+            grid_options:
+              columns: full
+            content: |
+              {% set r = state_attr('sensor.LOKALITA_fve_kalibrace', 'ranni_ztrata') or [] %}
+              **Ranní námraza a rosa**
+
+              Po mrazivé noci (≤ 1 °C) nebo noci blízko nasycení (teplota − rosný bod ≤ 2 K) bývají panely ráno namrzlé nebo orosené. Činitel = podíl výkonu proti běžnému ránu.
+              {% if r %}
+
+              | Hodina po východu | Rosa | Námraza |
+              |:--|--:|--:|
+              {% for h in range(1, 5) -%}
+              {%- set d = r | selectattr('typ', 'eq', 'rosa') | selectattr('hodina_po_vychodu', 'eq', h) | list -%}
+              {%- set f = r | selectattr('typ', 'eq', 'námraza') | selectattr('hodina_po_vychodu', 'eq', h) | list -%}
+              | {{ h }}. | {{ (d[0].cinitel * 100) | round(0) | int ~ ' %' if d else '–' }} | {{ (f[0].cinitel * 100) | round(0) | int ~ ' %' if f else '–' }} |
+              {% endfor %}
+              {% else %}
+
+              Zatím málo rizikových rán k učení.
               {% endif %}
           - type: entities
             title: Stav učení
