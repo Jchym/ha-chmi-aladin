@@ -1,5 +1,5 @@
 # ČHMÚ Aladin – počasí a osvit pro Home Assistant
-
+Czech weather and solar forecast from CHMI ALADIN model for Home Assistant
 Vlastní integrace pro Home Assistant. Stahuje předpověď z numerického modelu **ALADIN** Českého hydrometeorologického ústavu přes [Open-Meteo CHMI API](https://open-meteo.com/en/docs/chmi-api). Nepotřebuje API klíč.
 
 ## Co poskytuje
