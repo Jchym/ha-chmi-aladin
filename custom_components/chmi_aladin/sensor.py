@@ -268,6 +268,7 @@ def _calibration_attrs(c: AladinCoordinator, _pid: str | None) -> dict[str, Any]
         "meteostanice": model.station if model else None,
         "hodin_bez_soc": model.no_soc if model else 0,
         "hodin_se_snehem": model.snow if model else 0,
+        "hodin_snih_podle_vyroby": model.snow_lying if model else 0,
         "ranni_ztrata": [
             {
                 "typ": RISK_NAMES.get(risk, risk),

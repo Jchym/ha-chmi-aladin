@@ -23,7 +23,15 @@ from .const import (
     DOMAIN,
     LEARN_DAYS,
 )
-from .learning import MODEL_VERSION, Sample, ShadingModel, accuracy, fit, snow_check
+from .learning import (
+    MODEL_VERSION,
+    SNOW_RECENT_HOURS,
+    Sample,
+    ShadingModel,
+    accuracy,
+    fit,
+    snow_check,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -192,6 +200,18 @@ class AladinLearner:
             dt_util.as_local(first).date() - timedelta(days=3),
             dt_util.as_local(end).date(),
         )
+        # sněžení za posledních 72 h ke každé hodině (pro „sníh podle výroby“)
+        snow72: dict[int, float] = {}
+        window: list[tuple[int, float]] = []
+        total = 0.0
+        for point in sorted(history, key=lambda p: p.start):
+            key = int(point.start.timestamp())
+            fall = point.get("snowfall") or 0.0
+            window.append((key, fall))
+            total += fall
+            while window and window[0][0] <= key - SNOW_RECENT_HOURS * 3600:
+                total -= window.pop(0)[1]
+            snow72[key] = max(total, 0.0)
         added = 0
         for point in history:
             key = int(point.start.timestamp())
@@ -213,6 +233,7 @@ class AladinLearner:
                 dew=point.get("dew_point_2m"),
                 risk=point.morning_risk,
                 morning_hour=point.morning_hour,
+                snow72=snow72.get(key, 0.0),
             )
             added += 1
         _LOGGER.debug("Učení FVE: přidáno %d hodin od %s", added, first)

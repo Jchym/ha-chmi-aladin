@@ -39,7 +39,7 @@ K_LIMITS = (0.2, 1.5)
 S_LIMITS = (0.0, 1.2)
 
 # Verze výpočtu surové předpovědi – při změně se uložené vzorky zahodí a učí se znovu.
-MODEL_VERSION = 4  # 2 = odraz na skle (IAM), 3 = sníh, 4 = ranní námraza/rosa
+MODEL_VERSION = 5  # 2 = IAM, 3 = sníh, 4 = ranní námraza/rosa, 5 = sníh podle výroby
 
 # Meteostanice: filtr hodin/dní, kdy předpověď počasí nesouhlasila se skutečností
 STATION_DAY_TOLERANCE = 0.2  # ±20 % denního součtu (po odečtení systematické odchylky čidla)
@@ -187,10 +187,34 @@ class PanelSnow:
             self.coverage = max(0.0, self.coverage - max(rate, 0.02))
 
 
-SNOW_CHECK_MIN_WH = 150.0  # Wh – menší očekávaná výroba se neposuzuje
+SNOW_CHECK_MIN_WH = 150.0  # Wh – menší očekávaná výroba se na „čisté panely“ neposuzuje
 SNOW_CLEAR_RATIO = 0.6  # výroba aspoň 60 % očekávané -> panely jsou čisté
-SNOW_COVERED_RATIO = 0.15  # výroba pod 15 % při jasnu po sněžení -> sníh leží
+SNOW_COVERED_RATIO = 0.15  # výroba pod 15 % očekávané -> sníh leží
+SNOW_COVERED_MIN_WH = 350.0  # Wh – „sníh leží“ jen při očekávané výrobě aspoň ~350 W
+SNOW_CLEAR_SKY_BEAM = 0.4  # jasno podle ALADINu: podíl přímého slunce na panelu
+SNOW_RECENT_HOURS = 72  # sněžení za tolik hodin zpět
 SNOW_OVERRIDE_HOURS = 72  # jak dlouho platí oprava podle výroby
+
+
+def snow_lying(
+    expected_wh: float, actual_wh: float, f_beam: float, recent_snow_cm: float
+) -> bool:
+    """Ukazuje výroba sníh na panelech, i když ho model nečeká?
+
+    Platí pro jednu hodinu:
+    - předpověď čeká aspoň ~350 W (za úsvitu a soumraku je 15 % jen šum
+      a mapa stínění tam s nízkou výrobou počítá oprávněně),
+    - je jasno podle ALADINu (ne podle meteostanice, ta může být ráno ve stínu),
+    - v posledních 72 h napadl aspoň 1 cm sněhu,
+    - výroba je pod 15 % očekávané.
+    Plnou baterii (omezený výkon) musí vyloučit volající.
+    """
+    return (
+        expected_wh >= SNOW_COVERED_MIN_WH
+        and f_beam >= SNOW_CLEAR_SKY_BEAM
+        and recent_snow_cm >= SNOW_COVER_CM
+        and actual_wh <= SNOW_COVERED_RATIO * expected_wh
+    )
 
 
 def snow_check(
@@ -223,17 +247,16 @@ def snow_check(
             continue
         if soc_full is not None and level is not None and level >= soc_full:
             continue  # plná baterie – nízká výroba nic neříká
-        ratio = actual[key] / expected
-        if point.snow_total >= 0.5 and ratio >= SNOW_CLEAR_RATIO:
+        if point.snow_total >= 0.5 and actual[key] >= SNOW_CLEAR_RATIO * expected:
             override = (key, 0.0)
-        elif point.snow_total < 0.5 and ratio <= SNOW_COVERED_RATIO and point.f_beam >= 0.4:
+        elif point.snow_total < 0.5:
             recent = sum(
                 p.get("snowfall") or 0.0
                 for t, p in by_start.items()
-                if key - 72 * 3600 < t <= key
+                if key - SNOW_RECENT_HOURS * 3600 < t <= key
             )
-            if recent >= SNOW_COVER_CM:
-                override = (key, 1.0)
+            if snow_lying(expected, actual[key], point.f_beam, recent):
+                override = (key, 1.0)  # sníh leží – i pro předpověď na zbytek dne
     return override
 
 
@@ -321,7 +344,8 @@ class ShadingModel:
     clear_samples: int = 0
     station: dict[str, Any] | None = None  # souhrn filtru meteostanice
     no_soc: int = 0  # hodin vyřazených kvůli chybějícímu SOC
-    snow: int = 0  # hodin vyřazených kvůli sněhu na panelech
+    snow: int = 0  # hodin vyřazených kvůli sněhu na panelech (model)
+    snow_lying: int = 0  # hodin vyřazených, protože výroba ukázala ležící sníh
     # ranní ztráta: (riziko, hodina po východu) -> činitel výkonu, a počty hodin
     morning: dict[tuple[int, int], float] = field(default_factory=dict)
     morning_counts: dict[tuple[int, int], int] = field(default_factory=dict)
@@ -348,6 +372,7 @@ class ShadingModel:
             "station": self.station,
             "no_soc": self.no_soc,
             "snow": self.snow,
+            "snow_lying": self.snow_lying,
             "morning": [
                 [r, h, f, self.morning_counts.get((r, h), 0)]
                 for (r, h), f in self.morning.items()
@@ -364,6 +389,7 @@ class ShadingModel:
             station=data.get("station"),
             no_soc=int(data.get("no_soc", 0)),
             snow=int(data.get("snow", 0)),
+            snow_lying=int(data.get("snow_lying", 0)),
         )
         for r, h, f, n in data.get("morning", []):
             model.morning[(int(r), int(h))] = float(f)
@@ -392,6 +418,7 @@ class Sample:
     dew: float | None = None  # rosný bod (°C)
     risk: int = RISK_NONE  # riziko námrazy/rosy z uplynulé noci
     morning_hour: int | None = None  # hodina po východu slunce (jen ráno)
+    snow72: float = 0.0  # sněžení (cm) za posledních 72 h podle ALADINu
 
     @property
     def risky_morning(self) -> bool:
@@ -416,6 +443,7 @@ class Sample:
             r(self.dew),
             self.risk,
             self.morning_hour,
+            round(self.snow72, 1),
         ]
 
     @classmethod
@@ -582,6 +610,18 @@ def fit(
         model.samples = len(normal)
         return model
     _fit_k_shade(model, normal)
+
+    # Hodiny, kdy výroba ukázala ležící sníh, i když model čekal čisté panely
+    # (přimrzlý sníh, sníh na spodní řadě). Hodnotí se každá hodina zvlášť.
+    lying = {s.start for s in candidates if _is_lying(model, s)}
+    if lying:
+        model.snow_lying = len(lying)
+        candidates = [s for s in candidates if s.start not in lying]
+        normal = [(s, a) for s, a in normal if s.start not in lying]
+        if len(normal) < 10:
+            model.samples = len(normal)
+            return model
+        _fit_k_shade(model, normal)
     _fit_morning(model, candidates)
 
     # 2. krok: riziková rána zpět, přepočtená o naučenou ranní ztrátu
@@ -667,6 +707,14 @@ def _sample_factor(model: ShadingModel, s: Sample) -> float:
     return model.factor(s.sun_az, s.sun_el, s.f_beam, s.risk, s.morning_hour)
 
 
+def _is_lying(model: ShadingModel, s: Sample) -> bool:
+    """Sníh podle výroby (jen hodiny, kde model sníh nečeká)."""
+    if s.snow > SNOW_LEARN_MAX:
+        return False
+    expected = s.raw_wh * _sample_factor(model, s)
+    return snow_lying(expected, s.actual_wh, s.f_beam, s.snow72)
+
+
 def accuracy(
     samples: list[Sample],
     model: ShadingModel | None,
@@ -679,7 +727,9 @@ def accuracy(
     rows = [
         s
         for s in samples
-        if s.start >= since and usable(s, soc_full, clip_wh, None, require_soc)
+        if s.start >= since
+        and usable(s, soc_full, clip_wh, None, require_soc)
+        and not (model and _is_lying(model, s))
     ]
     if not rows:
         return None

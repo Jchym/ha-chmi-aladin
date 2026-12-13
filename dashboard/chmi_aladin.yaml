@@ -293,7 +293,11 @@ views:
               - type: attribute
                 entity: sensor.LOKALITA_fve_kalibrace
                 attribute: hodin_se_snehem
-                name: Vyřazeno – sníh
+                name: Vyřazeno – sníh (model)
+              - type: attribute
+                entity: sensor.LOKALITA_fve_kalibrace
+                attribute: hodin_snih_podle_vyroby
+                name: Vyřazeno – sníh podle výroby
               - type: attribute
                 entity: sensor.LOKALITA_fve_kalibrace
                 attribute: stineni_pocet_policek

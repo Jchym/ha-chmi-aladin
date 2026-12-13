@@ -120,9 +120,19 @@ Integrace si hodinu po hodině vede stav sněhu na každé ploše. Používá zj
 
 **Oprava podle skutečné výroby** (jen se zapnutým samoučením). Každou hodinu (v hh:15) se výroba za poslední hodiny porovná s předpovědí bez sněhu:
 - model hlásí sníh, ale panely vyrábějí aspoň 60 % → **panely jsou čisté**,
-- model hlásí čisto, ale při jasné obloze po sněžení vyrábějí pod 15 % → **sníh leží**.
+- model hlásí čisto, ale vyrábějí pod 15 % očekávaného → **sníh leží**. Musí přitom platit všechno z tohoto:
+  - předpověď čeká aspoň ~350 W (za úsvitu a soumraku je 15 % jen šum),
+  - je jasno podle ALADINu, ne podle meteostanice (ta může být ráno ve stínu),
+  - v posledních 72 h napadl aspoň 1 cm sněhu.
 
-Hodiny s plnou baterií se neposuzují. Oprava platí 72 hodin a simulace od ní pokračuje dál. Máte-li baterii bez přetoků do sítě, nastavte senzor SOC: jinak by nízká výroba při plné baterii po sněžení mohla vypadat jako sníh.
+Hodiny s plnou baterií se neposuzují. Oprava platí 72 hodin a simulace od ní pokračuje dál.
+
+**Sníh a učení:**
+- Hodiny, kdy podle modelu leží sníh, se do učení nepočítají. Když panely ometete, vysoká výroba učení nezkreslí, protože se tyto hodiny vyřadí.
+- Opačný případ: model hlásí čisté panely, ale výroba podle stejného pravidla (15 %, ~350 W, jasno, sněžení za 72 h) ukazuje ležící sníh, třeba přimrzlý nebo na spodní řadě. Takové hodiny se vyřadí taky.
+- Hodnotí se každá hodina zvlášť: když sníh v poledne sjede, odpolední hodiny se počítají.
+- Hodiny s plnou baterií se nevyřazují ani neučí.
+- Počet je v atributu `hodin_snih_podle_vyroby` senzoru FVE kalibrace. Máte-li baterii bez přetoků do sítě, nastavte senzor SOC: jinak by nízká výroba při plné baterii po sněžení mohla vypadat jako sníh.
 
 Binární senzor **Sníh na panelech** má atributy:
 - `pokryti`: odhad pokrytí v %,
